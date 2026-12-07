@@ -288,12 +288,15 @@ Ext.define('PVE.rammanager.Settings', {
 
     reload: function() {
         var me = this;
+        me.reloadSeq = (me.reloadSeq || 0) + 1;
+        var seq = me.reloadSeq;
         return PVE.rammanager.API.get('/config').then(function(cfg) {
-            if (me.destroyed) { return; }
+            if (me.destroyed || seq !== me.reloadSeq) { return; }
             me._cfg = cfg || {};
             me.setValues(me._cfg);
             me.updateEffective(me._cfg);
         }).catch(function(err) {
+            if (me.destroyed || seq !== me.reloadSeq) { return; }
             Ext.Msg.alert(gettext('Errore'),
                 Ext.String.htmlEncode(err.message));
         });
@@ -401,7 +404,10 @@ Ext.define('PVE.rammanager.Settings', {
             out[k] = (k === 'metric' || k === 'mode' || k === 'profile')
                 ? v : Number(v);
         });
+        me.saveSeq = (me.saveSeq || 0) + 1;
+        var saveSeq = me.saveSeq;
         PVE.rammanager.API.put('/config', out).then(function() {
+            if (me.destroyed || saveSeq !== me.saveSeq) { return; }
             Ext.Msg.show({
                 title: gettext('Configurazione salvata'),
                 msg: gettext('Le modifiche saranno applicate dal controller ' +
@@ -528,12 +534,17 @@ Ext.define('PVE.rammanager.History', {
 
     reload: function() {
         var me = this;
+        me.reloadSeq = (me.reloadSeq || 0) + 1;
+        var seq = me.reloadSeq;
         var vmid = me.vmidField.getValue();
         var q = (vmid !== null && vmid !== undefined && vmid !== '')
             ? ('?vmid=' + vmid) : '';
         return PVE.rammanager.API.get('/history' + q).then(function(rows) {
-            if (!me.destroyed) { me.store.loadData(rows || []); }
+            if (!me.destroyed && seq === me.reloadSeq) {
+                me.store.loadData(rows || []);
+            }
         }).catch(function(err) {
+            if (me.destroyed || seq !== me.reloadSeq) { return; }
             Ext.Msg.alert(gettext('Errore'),
                 Ext.String.htmlEncode(err.message));
         });

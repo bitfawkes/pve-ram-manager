@@ -406,14 +406,16 @@ Ext.define('PVE.rammanager.Dashboard', {
 
     load: function() {
         var me = this;
+        me.loadSeq = (me.loadSeq || 0) + 1;
+        var seq = me.loadSeq;
         return Promise.all([
             PVE.rammanager.API.get('/containers'),
             PVE.rammanager.API.get('/config'),
         ]).then(function(res) {
-            if (me.destroyed) { return; }
+            if (me.destroyed || seq !== me.loadSeq) { return; }
             me.renderData(res[0] || [], res[1] || {});
         }).catch(function(err) {
-            if (me.destroyed) { return; }
+            if (me.destroyed || seq !== me.loadSeq) { return; }
             if (me.healthW) {
                 me.healthW.updateHealth({
                     iconCls: PVE.Utils.get_health_icon('critical', true),

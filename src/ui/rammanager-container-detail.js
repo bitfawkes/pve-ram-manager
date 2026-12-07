@@ -45,7 +45,7 @@ Ext.define('PVE.rammanager.ContainerDetail', {
 
         me.histStore = Ext.create('Ext.data.Store', {
             fields: ['time_iso', 'mode', 'action', 'old_mib', 'new_mib',
-                     'used_mib', 'used_pct', 'target_pct', 'reason',
+                     'used_mib', 'used_pct', 'used_pct_frac', 'target_pct', 'reason',
                      'result', 'error'],
             proxy: { type: 'memory' },
             sorters: [{ property: 'time_iso', direction: 'DESC' }],
@@ -140,8 +140,14 @@ Ext.define('PVE.rammanager.ContainerDetail', {
                   width: 120, renderer: PVE.rammanager.Utils.fmtMib },
                 { text: gettext('RAM nuova'), dataIndex: 'new_mib',
                   width: 110, renderer: PVE.rammanager.Utils.fmtMib },
-                { text: gettext('Utilizzo'), dataIndex: 'used_pct',
-                  width: 150, renderer: PVE.rammanager.Utils.pctBarRenderer },
+                { text: gettext('Utilizzo'), dataIndex: 'used_pct_frac',
+                  width: 150, tdCls: 'x-progressbar-default-cell',
+                  xtype: 'widgetcolumn',
+                  widget: {
+                      xtype: 'pveProgressBar',
+                      warningThreshold: 0.8,
+                      criticalThreshold: 0.9,
+                  } },
                 { text: gettext('Esito'), dataIndex: 'result', width: 100,
                   filter: { type: 'string' } },
                 { text: gettext('Motivo'), dataIndex: 'reason', flex: 1,
@@ -229,6 +235,8 @@ Ext.define('PVE.rammanager.ContainerDetail', {
     load: function() {
         var me = this;
         if (!me.vmid) { return; }
+        me.seq = (me.seq || 0) + 1;
+        var seq = me.seq;
         var U = PVE.rammanager.Utils;
 
         // /containers/{vmid} restituisce { params, source, override,
@@ -239,7 +247,7 @@ Ext.define('PVE.rammanager.ContainerDetail', {
             PVE.rammanager.API.get('/containers?vmid=' + me.vmid),
             PVE.rammanager.API.get('/history?vmid=' + me.vmid + '&limit=200'),
         ]).then(function(res) {
-            if (me.destroyed) { return; }
+            if (me.destroyed || seq !== me.seq) { return; }
             var list = res[0] || [];
             var d = list.length ? list[0] : {};
             var p = d.params || {};
@@ -287,10 +295,16 @@ Ext.define('PVE.rammanager.ContainerDetail', {
             me.down('#ctstate').updateValue(
                 PVE.rammanager.Utils.stateMeta(c.state).t);
 
-            me.histStore.loadData(res[1] || []);
+            me.histStore.loadData((res[1] || []).map(function(entry) {
+                var copy = Ext.apply({}, entry);
+                var pct = Number(copy.used_pct);
+                copy.used_pct_frac = isNaN(pct) ? 0 :
+                    Math.max(0, Math.min(1, pct / 100));
+                return copy;
+            }));
             if (me.rrdStore) { me.rrdStore.startUpdate(); }
         }).catch(function(err) {
-            if (me.destroyed) { return; }
+            if (me.destroyed || seq !== me.seq) { return; }
             Ext.Msg.alert(gettext('Errore'), err.message);
         });
     },

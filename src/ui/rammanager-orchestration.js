@@ -73,7 +73,7 @@ Ext.define('PVE.rammanager.Orchestration', {
         me.store = Ext.create('Ext.data.Store', {
             fields: [
                 'vmid', 'name', 'node', 'group', 'priority', 'weight',
-                'mode', 'current_mib', 'used_mib', 'used_pct', 'action',
+                'mode', 'current_mib', 'used_mib', 'used_pct', 'used_pct_frac', 'action',
                 'target_mib', 'reason', 'funded', 'reclaimed',
             ],
             proxy: { type: 'memory' },
@@ -270,8 +270,14 @@ Ext.define('PVE.rammanager.Orchestration', {
                   renderer: PVE.rammanager.Utils.fmtMib },
                 { text: gettext('Usata'), dataIndex: 'used_mib', width: 100,
                   renderer: PVE.rammanager.Utils.fmtMib },
-                { text: gettext('%'), dataIndex: 'used_pct', width: 150,
-                  renderer: PVE.rammanager.Utils.pctBarRenderer },
+                { text: gettext('%'), dataIndex: 'used_pct_frac', width: 150,
+                  tdCls: 'x-progressbar-default-cell',
+                  xtype: 'widgetcolumn',
+                  widget: {
+                      xtype: 'pveProgressBar',
+                      warningThreshold: 0.8,
+                      criticalThreshold: 0.9,
+                  } },
                 { text: gettext('Azione'), dataIndex: 'action', width: 120,
                   renderer: PVE.rammanager.Utils.actionRenderer },
                 { text: gettext('Obiettivo'), dataIndex: 'target_mib',
@@ -390,25 +396,12 @@ Ext.define('PVE.rammanager.Orchestration', {
         me.reload();
     },
 
-    // Formato uptime identico al riepilogo istanze Redis:
-    // "1 giorno 22:34:30" (o "2 giorni 05:12:09").
-    fmtUptime: function(sec) {
-        if (sec === null || sec === undefined || isNaN(sec)) {
-            return gettext('N/D');
-        }
-        var s = Math.max(0, Math.floor(Number(sec)));
-        var d = Math.floor(s / 86400);
-        var hh = Math.floor((s % 86400) / 3600);
-        var mm = Math.floor((s % 3600) / 60);
-        var ss = s % 60;
-        var pad = function(n) { return (n < 10 ? '0' : '') + n; };
-        var t = pad(hh) + ':' + pad(mm) + ':' + pad(ss);
-        return d ? (d + (d === 1 ? ' ' + gettext('giorno') :
-                        ' ' + gettext('giorni')) + ' ' + t) : t;
-    },
+
 
     reload: function() {
         var me = this;
+        me.seq = (me.seq || 0) + 1;
+        var seq = me.seq;
         if (me.rrdStore) {
             me.rrdStore.startUpdate();
         }
@@ -418,10 +411,16 @@ Ext.define('PVE.rammanager.Orchestration', {
             // Il pannello non ha un body Ext caricato prima di afterrender: usare
             // waitMsgTarget lascerebbe una maschera di caricamento permanente.
             success: function({ result }) {
-                if (me.destroyed) { return; }
+                if (me.destroyed || seq !== me.seq) { return; }
                 var plan = result.data || {};
                 var entries = plan.entries || [];
-                me.store.loadData(entries);
+                me.store.loadData(entries.map(function(entry) {
+                    var copy = Ext.apply({}, entry);
+                    var pct = Number(copy.used_pct);
+                    copy.used_pct_frac = isNaN(pct) ? 0 :
+                        Math.max(0, Math.min(1, pct / 100));
+                    return copy;
+                }));
 
                 var s = plan.summary || {};
                 var U = PVE.rammanager.Utils;
@@ -515,7 +514,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                     me.summaryCmp.setTitle(
                         gettext('Situazione nodo') + ' (' +
                         gettext('Uptime') + ': ' +
-                        me.fmtUptime(host.uptime) + ')');
+                        Proxmox.Utils.render_uptime(host.uptime) + ')');
                 }
 
                 me.grid.down('#applyBtn').setDisabled(!changes);
@@ -526,6 +525,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                 );
             },
             failure: function(resp) {
+                if (me.destroyed || seq !== me.seq) { return; }
                 Ext.Msg.alert(gettext('Errore'), resp.htmlStatus);
             },
         });
@@ -560,6 +560,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                 PVE.rammanager.API.post('/plan/apply', {
                     vmids: vmids.join(','),
                 }).then(function(res) {
+                    if (me.destroyed) { return; }
                     var errors = (res && res.errors) || [];
                     if (errors.length) {
                         Ext.Msg.alert(gettext('Errori'),
@@ -567,6 +568,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                     }
                     me.reload();
                 }).catch(function(err) {
+                    if (me.destroyed) { return; }
                     Ext.Msg.alert(gettext('Errore'),
                         Ext.String.htmlEncode(err.message));
                 });
@@ -665,8 +667,11 @@ Ext.define('PVE.rammanager.Groups', {
                                 Proxmox.Utils.API2Request({
                                     url: '/api2/extjs/rammanager/groups/' + name,
                                     method: 'DELETE',
-                                    success: function() { me.reload(); },
+                                    success: function() {
+                                        if (!me.destroyed) { me.reload(); }
+                                    },
                                     failure: function(resp) {
+                                        if (me.destroyed) { return; }
                                         Ext.Msg.alert(
                                             gettext('Errore'),
                                             resp.htmlStatus
@@ -712,16 +717,19 @@ Ext.define('PVE.rammanager.Groups', {
 
     reload: function() {
         var me = this;
+        me.seq = (me.seq || 0) + 1;
+        var seq = me.seq;
         Proxmox.Utils.API2Request({
             url: '/api2/extjs/rammanager/groups',
             method: 'GET',
             // Il pannello non ha un body Ext caricato prima di afterrender: usare
             // waitMsgTarget lascerebbe una maschera di caricamento permanente.
             success: function({ result }) {
-                if (me.destroyed) { return; }
+                if (me.destroyed || seq !== me.seq) { return; }
                 me.store.loadData(result.data || []);
             },
             failure: function(resp) {
+                if (me.destroyed || seq !== me.seq) { return; }
                 Ext.Msg.alert(gettext('Errore'), resp.htmlStatus);
             },
         });
@@ -1081,18 +1089,21 @@ Ext.define('PVE.rammanager.Policies', {
 
     reload: function() {
         var me = this;
+        me.seq = (me.seq || 0) + 1;
+        var seq = me.seq;
         Proxmox.Utils.API2Request({
             url: '/api2/extjs/rammanager/profiles',
             method: 'GET',
             // Il pannello non ha un body Ext caricato prima di afterrender: usare
             // waitMsgTarget lascerebbe una maschera di caricamento permanente.
             success: function({ result }) {
-                if (me.destroyed) { return; }
+                if (me.destroyed || seq !== me.seq) { return; }
                 var d = result.data || {};
                 me.profileStore.loadData(d.profiles || []);
                 me.prioStore.loadData(d.priorities || []);
             },
             failure: function(resp) {
+                if (me.destroyed || seq !== me.seq) { return; }
                 Ext.Msg.alert(gettext('Errore'), resp.htmlStatus);
             },
         });
@@ -1192,16 +1203,19 @@ Ext.define('PVE.rammanager.Activity', {
 
     reload: function() {
         var me = this;
+        me.seq = (me.seq || 0) + 1;
+        var seq = me.seq;
         Proxmox.Utils.API2Request({
             url: '/api2/extjs/rammanager/pending',
             method: 'GET',
             // Il pannello non ha un body Ext caricato prima di afterrender: usare
             // waitMsgTarget lascerebbe una maschera di caricamento permanente.
             success: function({ result }) {
-                if (me.destroyed) { return; }
+                if (me.destroyed || seq !== me.seq) { return; }
                 me.store.loadData(result.data || []);
             },
             failure: function(resp) {
+                if (me.destroyed || seq !== me.seq) { return; }
                 Ext.Msg.alert(gettext('Errore'), resp.htmlStatus);
             },
         });
@@ -1220,10 +1234,12 @@ Ext.define('PVE.rammanager.Activity', {
             // Il pannello non ha un body Ext caricato prima di afterrender: usare
             // waitMsgTarget lascerebbe una maschera di caricamento permanente.
             success: function() {
-                me.reload();
+                if (!me.destroyed) { me.reload(); }
             },
             failure: function(resp) {
-                Ext.Msg.alert(gettext('Errore'), resp.htmlStatus);
+                if (!me.destroyed) {
+                    Ext.Msg.alert(gettext('Errore'), resp.htmlStatus);
+                }
             },
         });
     },

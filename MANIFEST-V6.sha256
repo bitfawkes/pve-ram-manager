@@ -1,22 +1,22 @@
 # MANIFEST V6 — baseline 2026-12-07 (nuova, dichiarata: nessuna storia pregressa)
 # Formato: sha256  size  mtime  percorso  natura  src/install  provenienza
-084cc0c4200d1c638501b7423eb95c78be17d79d82a2750f599647a90211cf77  src/ui/rammanager.js (40025 2026-12-07 19:39:54) [JS src]
-084cc0c4200d1c638501b7423eb95c78be17d79d82a2750f599647a90211cf77  /usr/share/pve-manager/js/pve-rammanager.js (40025 2026-12-07 19:39:54) [JS install]  -> MATCH
+071e829fb68726d393a112c4947f4d83cf7290ebc67e387a557cf4ee542d5b77  src/ui/rammanager.js (41095 2026-12-07 20:44:54) [JS src]
+071e829fb68726d393a112c4947f4d83cf7290ebc67e387a557cf4ee542d5b77  /usr/share/pve-manager/js/pve-rammanager.js (41095 2026-12-07 20:44:54) [JS install]  -> MATCH
 provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
-5ca3497aa75366b36774d0520220d44bb23568be1f3008e442aaddc8dacd9bcb  src/ui/rammanager-overview.js (23645 2026-12-07 19:00:11) [JS src]
-5ca3497aa75366b36774d0520220d44bb23568be1f3008e442aaddc8dacd9bcb  /usr/share/pve-manager/js/pve-rammanager-overview.js (23645 2026-12-07 19:00:11) [JS install]  -> MATCH
+cc146082ce2b6200c3fadc08d934741e94e56711da80c15013c492c4ba035605  src/ui/rammanager-overview.js (23763 2026-12-07 20:40:58) [JS src]
+cc146082ce2b6200c3fadc08d934741e94e56711da80c15013c492c4ba035605  /usr/share/pve-manager/js/pve-rammanager-overview.js (23763 2026-12-07 20:40:58) [JS install]  -> MATCH
 provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
-ab0ba26343668c8714d256d8c09ad38634a142dae734e8a085ad02c86526154a  src/ui/rammanager-panels.js (21789 2026-12-07 17:19:15) [JS src]
-ab0ba26343668c8714d256d8c09ad38634a142dae734e8a085ad02c86526154a  /usr/share/pve-manager/js/pve-rammanager-panels.js (21789 2026-12-07 17:02:23) [JS install]  -> MATCH
+1b7ba64e1e60f62b429e4864f22048a8555851732f6ca17cff938835bed21fc1  src/ui/rammanager-panels.js (22303 2026-12-07 20:40:13) [JS src]
+1b7ba64e1e60f62b429e4864f22048a8555851732f6ca17cff938835bed21fc1  /usr/share/pve-manager/js/pve-rammanager-panels.js (22303 2026-12-07 20:40:13) [JS install]  -> MATCH
 provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
-a59ed9eb294d506dfabfb1b359f5b90b5b3ea9f307d2986f6014334cc5b02227  src/ui/rammanager-orchestration.js (48188 2026-12-07 17:19:15) [JS src]
-a59ed9eb294d506dfabfb1b359f5b90b5b3ea9f307d2986f6014334cc5b02227  /usr/share/pve-manager/js/pve-rammanager-orchestration.js (48188 2026-12-07 17:02:23) [JS install]  -> MATCH
+b706a4756675261a90e3cf73731472c3e90755cee7494b335324e0cd045e4ebe  src/ui/rammanager-orchestration.js (48950 2026-12-07 20:45:12) [JS src]
+b706a4756675261a90e3cf73731472c3e90755cee7494b335324e0cd045e4ebe  /usr/share/pve-manager/js/pve-rammanager-orchestration.js (48950 2026-12-07 20:45:12) [JS install]  -> MATCH
 provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
-b4ec7532ffd179f79ae7f3f77e17120c354016d0a6d9e54414e7623361d01dba  src/ui/rammanager-container-detail.js (13472 2026-12-07 17:19:15) [JS src]
-b4ec7532ffd179f79ae7f3f77e17120c354016d0a6d9e54414e7623361d01dba  /usr/share/pve-manager/js/pve-rammanager-container-detail.js (13472 2026-12-07 17:02:23) [JS install]  -> MATCH
+72d5d19874300aaba4081818d5eff77d2b709bc09bfc0e8f2f7630f9ca9f719c  src/ui/rammanager-container-detail.js (14087 2026-12-07 20:38:53) [JS src]
+72d5d19874300aaba4081818d5eff77d2b709bc09bfc0e8f2f7630f9ca9f719c  /usr/share/pve-manager/js/pve-rammanager-container-detail.js (14087 2026-12-07 20:38:53) [JS install]  -> MATCH
 provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
 9577f2432e224510631eac5be46fcb0f8916beff76004b60fbd2308051224bb1  src/ui/rammanager-menu.js (5103 2026-12-07 14:33:10) [JS src]
-9577f2432e224510631eac5be46fcb0f8916beff76004b60fbd2308051224bb1  /usr/share/pve-manager/js/pve-rammanager-menu.js (5103 2026-12-07 14:51:49) [JS install]  -> MATCH
+9577f2432e224510631eac5be46fcb0f8916beff76004b60fbd2308051224bb1  /usr/share/pve-manager/js/pve-rammanager-menu.js (5103 2026-12-07 14:33:10) [JS install]  -> MATCH
 provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
 2a255a40d4106d6e4750e4767588e9db2304cfb181852448f22534a837d99379  src/PVE/RAMManager.pm (43123 2026-12-07 15:53:41) [Perl src]
 2a255a40d4106d6e4750e4767588e9db2304cfb181852448f22534a837d99379  /usr/share/perl5/PVE/RAMManager.pm (43123 2026-12-07 15:47:55) [Perl install]  -> MATCH

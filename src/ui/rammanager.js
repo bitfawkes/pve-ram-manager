@@ -64,26 +64,9 @@ Ext.define('PVE.rammanager.Utils', {
         return map[v] || { t: v || gettext('In attesa'), c: '' };
     },
 
-    // Barra di avanzamento inline con percentuale per le colonne delle
-    // griglie: usa le classi della palette semantica del tema (prm-bar-*,
-    // warning/critical), nessun colore esadecimale hardcoded.
-    pctBarRenderer: function(v) {
-        if (v === undefined || v === null) {
-            return '-';
-        }
-        var pct = Math.max(0, Math.min(100, Number(v)));
-        if (isNaN(pct)) { return '-'; }
-        var cls = pct >= 90 ? 'prm-bar-crit' :
-            (pct >= 80 ? 'prm-bar-warn' : 'prm-bar-ok');
-        var txt = pct >= 90 ? 'critical' : (pct >= 80 ? 'warning' : '');
-        return '<div style="display:flex;align-items:center;gap:6px">' +
-            '<div class="prm-bar-bg" ' +
-            'style="flex:1;min-width:50px;height:8px;border-radius:2px">' +
-            '<div class="' + cls + '" style="width:' + pct +
-            '%;height:100%;border-radius:2px"></div></div>' +
-            '<span class="' + txt + '" style="min-width:44px;text-align:right">' +
-            pct.toFixed(1) + ' %</span></div>';
-    },
+    // La percentuale nelle griglie usa PVE.widget.ProgressBar tramite
+    // widgetcolumn nei file che definiscono le colonne. Non mantiene
+    // renderer HTML duplicato: soglie, tema e testo vengono dal widget PVE.
 
     // Priorita' con colore pertinente (classi del tema): il colore affianca
     // sempre il testo, mai l'unico indicatore.
@@ -569,7 +552,8 @@ Ext.define('PVE.rammanager.Panel', {
         me.rows = containers || [];
         me.cfg = config || {};
 
-        me.store.loadData(me.rows.map(function(r) {
+        var store = me.store;
+        var data = me.rows.map(function(r) {
             var ctl = r.controller || {};
             return {
                 vmid: r.vmid,
@@ -588,7 +572,34 @@ Ext.define('PVE.rammanager.Panel', {
                 state_reason: ctl.reason,
                 last_change_iso: ctl.last_change_iso,
             };
-        }));
+        });
+
+        // Pattern PVE ResourceGrid: aggiornamento incrementale del store,
+        // non loadData. VMID è l'identificatore stabile: record esistenti
+        // vengono modificati, nuovi aggiunti, scomparsi rimossi. In questo
+        // modo selezione e scroll non vengono resettati dal refresh.
+        var seen = {};
+        data.forEach(function(d) { seen[d.vmid] = d; });
+        var toRemove = [];
+        store.each(function(rec) {
+            if (!seen[rec.get('vmid')]) { toRemove.push(rec); }
+        });
+        if (toRemove.length) { store.remove(toRemove); }
+
+        store.suspendEvents();
+        data.forEach(function(d) {
+            var rec = store.findRecord('vmid', d.vmid, 0, false, false, true);
+            if (!rec) {
+                store.add(Ext.create('Ext.data.Model', d));
+                return;
+            }
+            rec.beginEdit();
+            rec.set(d);
+            rec.endEdit(true);
+            rec.commit(true);
+        });
+        store.resumeEvents();
+        store.fireEvent('refresh', store);
 
         var managed = me.rows.filter(function(r) { return r.enabled; }).length;
         var monitor = me.rows.filter(function(r) {
@@ -825,6 +836,7 @@ Ext.define('PVE.rammanager.Panel', {
                 },
                 {
                     xtype: 'button',
+                    itemId: 'bulkSubmit',
                     text: gettext('Applica'),
                     iconCls: 'fa fa-check',
                     handler: function() {
@@ -846,8 +858,7 @@ Ext.define('PVE.rammanager.Panel', {
                                 gettext('Nessun valore da applicare.'));
                             return;
                         }
-                        win.close();
-                        me.confirmBulk(vmids, patch);
+                        me.confirmBulk(vmids, patch, win);
                     },
                 },
             ],
@@ -855,7 +866,7 @@ Ext.define('PVE.rammanager.Panel', {
         win.show();
     },
 
-    confirmBulk: function(vmids, patch) {
+    confirmBulk: function(vmids, patch, win) {
         var me = this;
 
         // Riepilogo esplicito: nessuna modifica a container non elencati.
@@ -874,7 +885,7 @@ Ext.define('PVE.rammanager.Panel', {
                 gettext('La modalita AUTOMATICO modifica realmente la RAM.') +
                 '</b><br/><br/>' + summary,
                 function(answer) {
-                    if (answer === 'yes') { me.doBulk(vmids, patch); }
+                    if (answer === 'yes') { me.doBulk(vmids, patch, win); }
                 },
             );
             return;
@@ -884,13 +895,18 @@ Ext.define('PVE.rammanager.Panel', {
             gettext('Conferma applicazione'),
             summary,
             function(answer) {
-                if (answer === 'yes') { me.doBulk(vmids, patch); }
+                if (answer === 'yes') { me.doBulk(vmids, patch, win); }
             },
         );
     },
 
-    doBulk: function(vmids, patch) {
+    doBulk: function(vmids, patch, win) {
         var me = this;
+        if (win) {
+            var submit = win.down('#bulkSubmit');
+            if (submit) { submit.setDisabled(true); }
+            win.setLoading(gettext('Applicazione in corso...'));
+        }
         // vmids come lista separata da virgole e params come stringa JSON:
         // il protocollo API2 url-encoded non trasporta array/oggetti
         // annidati (verrebbero serializzati con chiavi a parentesi quadre
@@ -898,11 +914,23 @@ Ext.define('PVE.rammanager.Panel', {
         PVE.rammanager.API.post('/apply', {
             vmids: vmids.join(','),
             params: Ext.JSON.encode(patch),
-        }).then(function() { me.reload(); })
-            .catch(function(err) {
-                Ext.Msg.alert(gettext('Errore'),
-                    Ext.String.htmlEncode(err.message));
-            });
+        }).then(function() {
+            if (me.destroyed) {
+                if (win && !win.destroyed) { win.close(); }
+                return;
+            }
+            if (win && !win.destroyed) { win.setLoading(false); win.close(); }
+            me.reload();
+        }).catch(function(err) {
+            if (me.destroyed) { return; }
+            if (win && !win.destroyed) {
+                win.setLoading(false);
+                var submit = win.down('#bulkSubmit');
+                if (submit) { submit.setDisabled(false); }
+            }
+            Ext.Msg.alert(gettext('Errore'),
+                Ext.String.htmlEncode(err.message));
+        });
     },
 
     bulkEnable: function(enable) {
@@ -928,9 +956,11 @@ Ext.define('PVE.rammanager.Panel', {
                     params: Ext.JSON.encode(enable
                         ? { enabled: 1, mode: 'monitor' }
                         : { enabled: 0, mode: 'disabled' }),
-                }).then(function() { me.reload(); })
-                    .catch(function(err) {
-                        Ext.Msg.alert(gettext('Errore'),
+                }).then(function() {
+                    if (!me.destroyed) { me.reload(); }
+                }).catch(function(err) {
+                    if (me.destroyed) { return; }
+                    Ext.Msg.alert(gettext('Errore'),
                             Ext.String.htmlEncode(err.message));
                     });
             },
@@ -957,8 +987,9 @@ Ext.define('PVE.rammanager.Panel', {
                         return PVE.rammanager.API.del('/containers/' + vmid);
                     });
                 }, Promise.resolve()).then(function() {
-                    me.reload();
+                    if (!me.destroyed) { me.reload(); }
                 }).catch(function(err) {
+                    if (me.destroyed) { return; }
                     Ext.Msg.alert(gettext('Errore'),
                         Ext.String.htmlEncode(err.message));
                 });

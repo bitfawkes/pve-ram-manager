@@ -90,8 +90,20 @@ sub run_cycle {
             next;
         }
 
+        my $s_rt = $self->{runtime}->{$vmid} //= {};
+        my $params_dec = { %$params };
+        $params_dec->{recent_peak} = $s_rt->{peak_win}->{max}
+            if $s_rt->{peak_win};
+        # Baseline OOM: memorizzata al primo campione utile e usata per
+        # distinguere un OOM storico da uno NUOVO (memory.events e'
+        # cumulativo). Un nuovo evento sospende le riduzioni del container.
+        if (defined($stats->{oom_kill})) {
+            $s_rt->{oom_baseline} = $stats->{oom_kill}
+                if !defined($s_rt->{oom_baseline});
+            $params_dec->{oom_baseline} = $s_rt->{oom_baseline};
+        }
         my $decision = PVE::RAMManager::decide(
-            $stats, $params, $host->{available}, $params->{metric},
+            $stats, $params_dec, $host->{available}, $params->{metric},
         );
 
         $self->record_sample($vmid, $decision);
@@ -292,6 +304,24 @@ sub record_sample {
     my ($self, $vmid, $decision) = @_;
     my $s = $self->{runtime}->{$vmid} //= {};
     $s->{last_used_pct} = $decision->{used_pct};
+    # Riallinea la baseline OOM quando il controller segnala un evento nuovo:
+    # cosi' la successiva riduzione non resta bloccata all'infinito, ma
+    # ripartira' solo dopo che il fabbisogno e' stato riosservato.
+    if (($decision->{oom_new} // 0) && defined($decision->{oom_kill})) {
+        $s->{oom_baseline} = $decision->{oom_kill};
+        $s->{oom_blocked_ts} = time();
+    }
+    # Massimo consumo REALE osservato nella finestra recente: protegge da
+    # daemon che assorbono memoria a ondate tra un campione e l'altro.
+    # Si usa memory.current (usato), mai il valore di decisione (used_req),
+    # che e' derivato e non rappresenta una misura del cgroup.
+    my $now = time();
+    my $used = $decision->{used} // 0;
+    my $w = $s->{peak_win};
+    if (!$w || $now - ($w->{ts} // 0) > 900 || $used >= ($w->{max} // 0)) {
+        $s->{peak_win} = { max => $used, ts => $now };
+    }
+    return $s->{peak_win}->{max};
 }
 
 sub set_state {

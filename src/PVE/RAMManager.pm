@@ -351,8 +351,10 @@ sub normalize_params {
     $out->{min_interval} = clamp(int($out->{min_interval} // 0), 0, 86400);
     $out->{max_increase_pct} = clamp($out->{max_increase_pct} + 0, 1, 100);
     $out->{max_decrease_pct} = clamp($out->{max_decrease_pct} + 0, 1, 100);
-    $out->{min_memory} = clamp(int($out->{min_memory} // 64), 64, 1048576);
-    $out->{max_memory} = clamp(int($out->{max_memory} // 0), 0, 4194304);
+    # 0 = nessun floor di policy: il limite inferiore reale resta la
+    # protezione anti-OOM (used + margine) applicata in decide().
+    $out->{min_memory} = clamp(int($out->{min_memory} // 0), 0, 1048576);
+    $out->{max_memory} = clamp(int($out->{max_memory} // 0), 0, 1048576);
     $out->{host_reserve} = clamp(int($out->{host_reserve} // 0), 0, 262144);
     $out->{stability_samples} = clamp(
         int($out->{stability_samples} // $MIN_STABLE_SAMPLES),
@@ -585,6 +587,23 @@ sub read_memory_stats {
     my $high = PVE::Tools::file_read_firstline("$path/memory.high");
     $res->{high} = $1 + 0 if defined($high) && $high =~ m/^(\d+)$/;
 
+    # Picco storico del cgroup: CUMULATIVO dall'avvio del cgroup e non
+    # azzerabile via interfaccia. Riportato a solo scopo informativo,
+    # NON usato come floor (non confrontabile con l'uso corrente).
+    my $peak = PVE::Tools::file_read_firstline("$path/memory.peak");
+    $res->{peak} = $1 + 0 if defined($peak) && $peak =~ m/^(\d+)$/;
+
+    # Contatori eventi. memoria.events e' CUMULATIVO dall'avvio del cgroup:
+    # un valore >0 indica solo che in passato (anche settimane fa) il cgroup
+    # ha ucciso processi. Non e' quindi, da solo, un motivo per bloccare
+    # per sempre le riduzioni. Il controller confronta il valore con la
+    # baseline osservata all'ultimo campione (params->{oom_baseline}) e
+    # blocca solo in presenza di un INCREMENTO, cioe' di un OOM nuovo.
+    my $ev = eval { PVE::Tools::file_get_contents("$path/memory.events") } // '';
+    if ($ev =~ m/^oom_kill\s+(\d+)/m) {
+        $res->{oom_kill} = $1 + 0;
+    }
+
     my $stat = eval { parse_memory_stat("$path/memory.stat") };
     if ($stat) {
         $res->{stat} = $stat;
@@ -697,6 +716,7 @@ sub decide {
     my ($lo, $hi) = band($params->{target_pct}, $params->{tolerance_pct});
     $res->{used_pct} = $used_pct;
     $res->{band} = [$lo, $hi];
+    $res->{oom_kill} = $stats->{oom_kill} if defined $stats->{oom_kill};
 
     if ($used_pct >= $lo && $used_pct <= $hi) {
         return { %$res, action => 'none', reason => 'consumo nella banda' };
@@ -717,7 +737,7 @@ sub decide {
         : ($wanted < $cur_bytes - $cap ? $cur_bytes - $cap : $wanted);
 
     my $min_bytes = $params->{min_memory} * 1024 * 1024;
-    $new = $min_bytes if $new < $min_bytes;
+    $new = $min_bytes if $min_bytes && $new < $min_bytes;
     if ($params->{max_memory}) {
         my $max_bytes = $params->{max_memory} * 1024 * 1024;
         $new = $max_bytes if $new > $max_bytes;
@@ -741,11 +761,46 @@ sub decide {
     }
 
     # Protezione anti-OOM: mai ridurre sotto il consumo reale + margine.
+    # Floor DINAMICO per container (non un minimo globale fisso):
+    #   base = max(memory.current, anon, picco recente osservato).
+    # memory.peak e' cumulativo dall'avvio del cgroup (non confrontabile con
+    # l'uso attuale), percio' NON e' usato come floor: viene solo riportato.
+    # memory.events->oom_kill e' CUMULATIVO: si blocca la riduzione solo se
+    # rispetto alla baseline nota e' avvenuto un NUOVO evento (incremento).
+    my $oom_now = $stats->{oom_kill} // 0;
+    my $oom_prev = $params->{oom_baseline};
+    my $oom_new = (defined($oom_prev) && $oom_now > $oom_prev) ? 1 : 0;
     if ($dir eq 'decrease') {
-        my $floor = $used + 64 * 1024 * 1024;
-        $new = $floor if $new < $floor;
-        return { %$res, action => 'none', reason => 'nessuna riduzione sicura' }
-            if $new >= $cur_bytes;
+        if ($oom_new) {
+            return {
+                %$res, action => 'none', oom_new => 1, oom_kill => $oom_now,
+                reason => sprintf(
+                    'protezione OOM: nuovo oom_kill (%d -> %d), riduzioni sospese sul container',
+                    $oom_prev, $oom_now),
+            };
+        }
+        my $margin = 96 * 1024 * 1024;
+        my $base = $stats->{used} // 0;
+        $base = $stats->{anon}
+            if defined($stats->{anon}) && $stats->{anon} > $base;
+        # Picco recente osservato dal controller (se fornito): evita di
+        # scendere sotto un consumo a ondate visto negli ultimi minuti.
+        my $recent = $params->{recent_peak} // 0;
+        $base = $recent if $recent > $base;
+        my $floor = $base + $margin;
+        $res->{used_req} = $base;
+        $res->{peak} = $stats->{peak} if defined $stats->{peak};
+        if ($new < $floor) {
+            $new = $floor;
+        }
+        if ($new >= $cur_bytes) {
+            return {
+                %$res, action => 'none',
+                reason => sprintf(
+                    'nessuna riduzione sicura (floor dinamico %.2f GiB > limite attuale %.2f GiB)',
+                    $floor / 1073741824, $cur_bytes / 1073741824),
+            };
+        }
     }
 
     $new = align_mib($new) * 1024 * 1024;

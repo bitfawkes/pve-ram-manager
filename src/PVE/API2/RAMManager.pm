@@ -119,10 +119,10 @@ my $param_props = {
     },
     min_memory => {
         type => 'integer',
-        minimum => 64,
+        minimum => 0,
         maximum => 1048576,
         optional => 1,
-        description => "Minimum memory in MiB.",
+        description => "Minimum memory in MiB (0 means no policy floor).",
     },
     max_memory => {
         type => 'integer',
@@ -229,7 +229,7 @@ __PACKAGE__->register_method({
                 stability_samples => [3, 600],
                 max_increase_pct => [1, 100],
                 max_decrease_pct => [1, 100],
-                min_memory => [64, 1048576],
+                min_memory => [0, 1048576],
                 max_memory => [0, 4194304],
                 host_reserve => [0, 262144],
                 metrics => ['current', 'anon'],

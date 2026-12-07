@@ -135,7 +135,7 @@ Ext.define('PVE.rammanager.Settings', {
                           fieldLabel: gettext('Riduzione massima per ciclo (%)'),
                           minValue: 1, maxValue: 100, decimalPrecision: 2 },
                         { xtype: 'proxmoxintegerfield', name: 'min_memory',
-                          fieldLabel: gettext('RAM minima (MiB)'), minValue: 64 },
+                          fieldLabel: gettext('RAM minima (MiB, 0 = nessun floor)'), minValue: 0 },
                         { xtype: 'proxmoxintegerfield', name: 'max_memory',
                           fieldLabel: gettext('RAM massima (MiB, 0 = illimitata)'),
                           minValue: 0 },

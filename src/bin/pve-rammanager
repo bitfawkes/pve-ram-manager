@@ -1,0 +1,266 @@
+#!/usr/bin/perl
+
+# CLI nativo del RAM Manager.
+#   pve-rammanager status
+#   pve-rammanager containers
+#   pve-rammanager config [--target N] [--tolerance N] [--mode MODE] ...
+#   pve-rammanager set <vmid> [--target N] [--tolerance N] [--mode MODE]
+#                            [--min MIB] [--max MIB] [--enable|--disable]
+#   pve-rammanager reset <vmid>
+#   pve-rammanager history [--vmid N] [--limit N]
+#   pve-rammanager cycle          # un giro del controller (debug)
+
+use strict;
+use warnings;
+
+use Getopt::Long qw(GetOptions);
+use JSON;
+
+use PVE::Cluster;
+use PVE::INotify;
+use PVE::LXC;
+use PVE::RAMManager;
+use PVE::SafeSyslog;
+
+my $json = JSON->new->canonical(1)->pretty(1);
+
+sub usage {
+    print <<'EOF';
+USAGE: pve-rammanager <comando> [opzioni]
+
+Comandi:
+  status                      Stato del controller e dei container gestiti
+  containers                  Elenco container con metriche reali
+  config [opzioni]            Mostra/imposta la configurazione globale
+  set <vmid> [opzioni]        Imposta la configurazione di un container
+  reset <vmid>                Rimuove l'override (torna ai valori globali)
+  history [--vmid N]          Storico delle regolazioni
+  cycle                       Esegue un singolo giro del controller
+
+Opzioni:
+  --target PCT        Percentuale obiettivo (5-99)
+  --tolerance PCT     Tolleranza in punti percentuali (0-20)
+  --mode MODE         disabled | monitor | automatic
+  --poll N            Intervallo monitoraggio in secondi
+  --min-interval N    Intervallo minimo tra modifiche in secondi
+  --min MIB           RAM minima del container
+  --max MIB           RAM massima del container (0 = illimitata)
+  --reserve MIB       Riserva RAM host
+  --stability N       Campioni stabili richiesti prima di intervenire
+  --metric NAME       current | anon
+  --enable/--disable  Abilita/disabilita il container
+  --limit N           (history) numero massimo di righe
+EOF
+}
+
+sub print_json {
+    my ($data) = @_;
+    print $json->encode($data);
+}
+
+sub cmd_status {
+    my $cfg  = PVE::RAMManager::load_config();
+    my $g    = PVE::RAMManager::get_container_params($cfg, -1);
+    my $host = PVE::RAMManager::host_memory();
+    my $state = PVE::RAMManager::read_state();
+
+    my $managed = grep { $_->{enabled} } values %{ $cfg->{containers} };
+    my @hosters = sort keys %$state;
+
+    print_json({
+        nodename  => PVE::INotify::nodename(),
+        global    => $g,
+        managed   => int($managed // 0),
+        host      => $host,
+        state     => $state,
+        containers_managed => \@hosters,
+    });
+}
+
+sub cmd_containers {
+    my $cfg  = PVE::RAMManager::load_config();
+    my $host = PVE::RAMManager::host_memory();
+    my $state = PVE::RAMManager::read_state();
+    my $ids = PVE::RAMManager::guest_list();
+    my $out = [];
+
+    foreach my $vmid (sort { $a <=> $b } keys %$ids) {
+        my $d = $ids->{$vmid};
+        next if ($d->{type} // '') ne 'lxc';
+
+        my $params = PVE::RAMManager::get_container_params($cfg, $vmid);
+        my $stats  = eval { PVE::RAMManager::read_memory_stats($vmid) };
+
+        # Il nome non e' in get_vmlist(): si legge dalla config LXC, come
+        # fanno gli endpoint nativi PVE.
+        my $lxc_conf = eval { PVE::LXC::Config->load_config($vmid) };
+        my $name = $lxc_conf ? $lxc_conf->{hostname} : undef;
+
+        my $row = {
+            vmid   => int($vmid),
+            name   => $name,
+            node   => $d->{node},
+            status => PVE::RAMManager::is_running($vmid) ? 'running' : 'stopped',
+            mode   => $params->{mode},
+            enabled => $params->{enabled} ? 1 : 0,
+            target_pct => $params->{target_pct},
+            tolerance_pct => $params->{tolerance_pct},
+            controller => $state->{$vmid},
+        };
+
+        if ($stats) {
+            my $used = PVE::RAMManager::used_bytes($stats, $params->{metric});
+            my $max  = $stats->{max} eq 'max' ? 0 : $stats->{max} + 0;
+            $row->{used}  = $used + 0;
+            $row->{max}   = $max;
+            $row->{used_pct} = $max ? sprintf('%.2f', $used * 100 / $max) : undef;
+            $row->{used_mib} = int($used / 1048576 + 0.5);
+            $row->{max_mib}  = int($max / 1048576 + 0.5);
+            my $t = PVE::RAMManager::calculate_target($used, $params->{target_pct});
+            $row->{target_mib} = $t ? int($t / 1048576 + 0.5) : undef;
+        }
+        push @$out, $row;
+    }
+    print_json($out);
+}
+
+sub collect_params {
+    my (%opt) = @_;
+    my $p = {};
+    $p->{target_pct}    = $opt{target}      if defined $opt{target};
+    $p->{tolerance_pct} = $opt{tolerance}   if defined $opt{tolerance};
+    $p->{mode}          = $opt{mode}        if defined $opt{mode};
+    $p->{poll_interval} = $opt{poll}        if defined $opt{poll};
+    $p->{min_interval}  = $opt{min_interval} if defined $opt{min_interval};
+    $p->{min_memory}    = $opt{min}         if defined $opt{min};
+    $p->{max_memory}    = $opt{max}         if defined $opt{max};
+    $p->{host_reserve}  = $opt{reserve}     if defined $opt{reserve};
+    $p->{stability_samples} = $opt{stability} if defined $opt{stability};
+    $p->{metric}        = $opt{metric}      if defined $opt{metric};
+    $p->{enabled}       = 1 if $opt{enable};
+    $p->{enabled}       = 0 if $opt{disable};
+    return $p;
+}
+
+sub cmd_config {
+    my (%opt) = @_;
+    my $patch = collect_params(%opt);
+
+    if (!%$patch) {
+        my $cfg = PVE::RAMManager::load_config();
+        # get_container_params e' context-sensitive (wantarray): in contesto
+        # lista restituisce ($params, $source) e produrrebbe un hash con
+        # numero dispari di elementi. Forziamo il contesto scalare.
+        print_json({
+            global => scalar PVE::RAMManager::get_container_params($cfg, -1),
+            raw    => $cfg->{global},
+        });
+        return;
+    }
+
+    my $cfg = PVE::RAMManager::update_config(sub {
+        my ($c) = @_;
+        $c->{global} = { %{ $c->{global} }, %$patch };
+        return $c;
+    });
+    print_json({ global => scalar PVE::RAMManager::get_container_params($cfg, -1) });
+}
+
+sub cmd_set {
+    my ($vmid, %opt) = @_;
+    die "vmid mancante\n" if !defined $vmid;
+
+    # SICUREZZA: nessun container entra in AUTOMATICO se non lo si chiede
+    # esplicitamente. `set` senza --mode tocca solo i parametri indicati.
+    my $patch = collect_params(%opt);
+
+    my $cfg = PVE::RAMManager::update_config(sub {
+        my ($c) = @_;
+        my $cur = $c->{containers}->{$vmid} // {};
+        my $new = { %$cur, %$patch };
+        # La modalita' AUTOMATICO richiede consapevolezza esplicita.
+        if (($new->{mode} // '') eq 'automatic' && ($cur->{mode} // '') ne 'automatic') {
+            $new->{enabled} = 1;
+        }
+        $c->{containers}->{$vmid} = $new;
+        return $c;
+    });
+
+    my ($params, $source) =
+        PVE::RAMManager::get_container_params($cfg, $vmid);
+    print_json({ vmid => $vmid, effective => $params, source => $source });
+}
+
+sub cmd_reset {
+    my ($vmid) = @_;
+    die "vmid mancante\n" if !defined $vmid;
+
+    my $cfg = PVE::RAMManager::update_config(sub {
+        my ($c) = @_;
+        delete $c->{containers}->{$vmid};
+        return $c;
+    });
+    my $params = PVE::RAMManager::get_container_params($cfg, $vmid);
+    print_json({ vmid => $vmid, effective => $params, reset => 1 });
+}
+
+sub cmd_history {
+    my (%opt) = @_;
+    print_json(PVE::RAMManager::history_read(
+        vmid => $opt{vmid}, limit => $opt{limit} // 100,
+    ));
+}
+
+sub cmd_cycle {
+    require PVE::Service::RAMManager;
+    my $svc = PVE::Service::RAMManager->new();
+    $svc->run_cycle();
+    print_json({
+        cycle     => 'ok',
+        nodename  => PVE::INotify::nodename(),
+        state     => PVE::RAMManager::read_state(),
+    });
+}
+
+sub main {
+    my ($cmd, @args) = @ARGV;
+    $cmd //= 'status';
+
+    my %opt;
+    GetOptions(
+        \%opt,
+        'target=f', 'tolerance=f', 'mode=s', 'poll=i', 'min-interval=i',
+        'min=i', 'max=i', 'reserve=i', 'stability=i', 'metric=s',
+        'enable', 'disable', 'vmid=i', 'limit=i', 'help|h',
+    ) or do { usage(); exit 1; };
+
+    if ($opt{help} || $cmd eq 'help') {
+        usage();
+        return 0;
+    }
+
+    my %dispatch = (
+        status     => \&cmd_status,
+        containers => \&cmd_containers,
+        config     => sub { cmd_config(%opt) },
+        history    => sub { cmd_history(%opt) },
+        cycle      => \&cmd_cycle,
+        set        => sub { cmd_set($args[0], %opt) },
+        reset      => sub { cmd_reset($args[0]) },
+    );
+
+    if (!$dispatch{$cmd}) {
+        print STDERR "comando sconosciuto: $cmd\n";
+        usage();
+        return 1;
+    }
+
+    eval { $dispatch{$cmd}->() };
+    if ($@) {
+        print STDERR "$@";
+        return 1;
+    }
+    return 0;
+}
+
+exit(main());

@@ -1,0 +1,33 @@
+#!/usr/bin/perl
+
+# Entry point del controller RAM Manager (servizio systemd pve-rammanager).
+# Il CLI utente e' invece /usr/bin/pve-rammanager.
+#
+# Pattern identico ai demoni PVE (es. /usr/sbin/pve-firewall):
+# PVE::Daemon gestisce start/stop/reload, pidfile e log.
+
+use strict;
+use warnings;
+
+use PVE::SafeSyslog;
+use PVE::RPCEnvironment;
+use PVE::Service::RAMManager;
+
+$SIG{'__WARN__'} = sub {
+    my $err = $@;
+    my $t = $_[0];
+    chomp $t;
+    print STDERR "$t\n";
+    syslog('warning', '%s', $t);
+    $@ = $err;
+};
+
+my $prepare = sub {
+    my $rpcenv = PVE::RPCEnvironment->init('cli');
+
+    $rpcenv->init_request();
+    $rpcenv->set_language($ENV{LANG});
+    $rpcenv->set_user('root@pam');
+};
+
+PVE::Service::RAMManager->run_cli_handler(prepare => $prepare);

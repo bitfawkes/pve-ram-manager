@@ -1,0 +1,38 @@
+# MANIFEST V6 — baseline 2026-12-07 (nuova, dichiarata: nessuna storia pregressa)
+# Formato: sha256  size  mtime  percorso  natura  src/install  provenienza
+e9907f37b46bde85825dcd6c80c48a30b783cca2f42643d85550bcba7cc4be9a  src/ui/rammanager.js (39906 2026-12-07 15:17:00) [JS src]
+e9907f37b46bde85825dcd6c80c48a30b783cca2f42643d85550bcba7cc4be9a  /usr/share/pve-manager/js/pve-rammanager.js (39906 2026-12-07 14:51:49) [JS install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+5ca3497aa75366b36774d0520220d44bb23568be1f3008e442aaddc8dacd9bcb  src/ui/rammanager-overview.js (23645 2026-12-07 19:00:11) [JS src]
+5ca3497aa75366b36774d0520220d44bb23568be1f3008e442aaddc8dacd9bcb  /usr/share/pve-manager/js/pve-rammanager-overview.js (23645 2026-12-07 19:00:11) [JS install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+ab0ba26343668c8714d256d8c09ad38634a142dae734e8a085ad02c86526154a  src/ui/rammanager-panels.js (21789 2026-12-07 17:19:15) [JS src]
+ab0ba26343668c8714d256d8c09ad38634a142dae734e8a085ad02c86526154a  /usr/share/pve-manager/js/pve-rammanager-panels.js (21789 2026-12-07 17:02:23) [JS install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+a59ed9eb294d506dfabfb1b359f5b90b5b3ea9f307d2986f6014334cc5b02227  src/ui/rammanager-orchestration.js (48188 2026-12-07 17:19:15) [JS src]
+a59ed9eb294d506dfabfb1b359f5b90b5b3ea9f307d2986f6014334cc5b02227  /usr/share/pve-manager/js/pve-rammanager-orchestration.js (48188 2026-12-07 17:02:23) [JS install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+b4ec7532ffd179f79ae7f3f77e17120c354016d0a6d9e54414e7623361d01dba  src/ui/rammanager-container-detail.js (13472 2026-12-07 17:19:15) [JS src]
+b4ec7532ffd179f79ae7f3f77e17120c354016d0a6d9e54414e7623361d01dba  /usr/share/pve-manager/js/pve-rammanager-container-detail.js (13472 2026-12-07 17:02:23) [JS install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+9577f2432e224510631eac5be46fcb0f8916beff76004b60fbd2308051224bb1  src/ui/rammanager-menu.js (5103 2026-12-07 14:33:10) [JS src]
+9577f2432e224510631eac5be46fcb0f8916beff76004b60fbd2308051224bb1  /usr/share/pve-manager/js/pve-rammanager-menu.js (5103 2026-12-07 14:51:49) [JS install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+2a255a40d4106d6e4750e4767588e9db2304cfb181852448f22534a837d99379  src/PVE/RAMManager.pm (43123 2026-12-07 15:53:41) [Perl src]
+2a255a40d4106d6e4750e4767588e9db2304cfb181852448f22534a837d99379  /usr/share/perl5/PVE/RAMManager.pm (43123 2026-12-07 15:47:55) [Perl install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+d44d46018ce7c80e45f784de92864021714240ad988c7ba9147afccc532f393a  src/PVE/API2/RAMManager.pm (47872 2026-12-07 15:17:00) [Perl src]
+d44d46018ce7c80e45f784de92864021714240ad988c7ba9147afccc532f393a  /usr/share/perl5/PVE/API2/RAMManager.pm (47872 2026-12-07 14:51:49) [Perl install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+8dc107944881204cd5a6887b2a0422c38d49d91856e8ef9154f9ae7690cf2328  src/PVE/Service/RAMManager.pm (16021 2026-12-07 15:17:00) [Perl src]
+8dc107944881204cd5a6887b2a0422c38d49d91856e8ef9154f9ae7690cf2328  /usr/share/perl5/PVE/Service/RAMManager.pm (16021 2026-12-07 14:51:49) [Perl install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+c8493c273c24e45ab21f952f0143758efabdc2fddef8a8a195d9b6dc83732067  src/bin/pve-rammanager (8771 2026-12-06 19:54:01) [bin src]
+c8493c273c24e45ab21f952f0143758efabdc2fddef8a8a195d9b6dc83732067  /usr/bin/pve-rammanager (8771 2026-12-06 18:52:00) [bin install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+974d63a948eb8b0c32936aa18165d29d72450dd1d5623227e7c318d040175d25  src/sbin/pve-rammanager-daemon (767 2026-12-06 19:54:01) [bin src]
+974d63a948eb8b0c32936aa18165d29d72450dd1d5623227e7c318d040175d25  /usr/sbin/pve-rammanager (767 2026-12-06 18:47:46) [bin install]  -> MATCH
+provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
+
+# Unità systemd: /etc/systemd/system/pve-rammanager.service (nessuna copia sorgente nel repo; contenuto verificato in V5)
+# Tracce di provenienza documentate in V6: bak installati 4 generazioni, /root/pve-ram-manager/backups/, /tmp/*.new|*.removed, .bash_history

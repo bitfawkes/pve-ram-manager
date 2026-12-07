@@ -1236,7 +1236,26 @@ sub reset_runtime {
 sub apply_memory {
     my ($vmid, $new_mib) = @_;
 
+    # Il servizio gira in taint mode (eredita da PVE::Daemon) e i VMID
+    # arrivano da PVE::Cluster::get_vmlist(): sono quindi marcati come
+    # "sporchi". Il VMID finisce nel path del cgroup e deve essere un
+    # intero puro, altrimenti PVE::ProcFSTools::write_proc_entry() fallisce
+    # con "Insecure dependency in sysopen while running with -T switch".
+    my ($clean_vmid) = ("$vmid" =~ m/^(\d+)$/)
+        or die "vmid non valido: $vmid\n";
+    $vmid = 0 + $clean_vmid;
+
     die "container $vmid non in esecuzione\n" if !is_running($vmid);
+
+    # Il servizio eredita il taint mode attivo da PVE::Daemon. In questa
+    # modalita' Perl considera insicuro qualunque valore proveniente da
+    # file o ambiente, e le operazioni successive falliscono con:
+    #   - "Insecure dependency in sysopen" (scrittura cgroup)
+    #   - "Insecure $ENV{PATH}" (esecuzione di lxc-info da update_pct_config)
+    # PVE stesso risolve il secondo caso impostando un PATH esplicito
+    # (vedi PVE::Tools::get_host_dpkg_arch); il primo richiede di
+    # "ripulire" i valori interi che finiscono nel cgroup.
+    local $ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
 
     my $errors;
     PVE::LXC::Config->lock_config($vmid, sub {
@@ -1244,12 +1263,20 @@ sub apply_memory {
 
         my $cur_mem = $conf->{memory} // 0;
         my $cur_swap = $conf->{swap} // 0;
-        my $param = { memory => $new_mib };
+
+        # Valori destinati al cgroup: interi calcolati qui, non input grezzo.
+        my ($clean_mem) = ($new_mib =~ m/^(\d+)$/)
+            or die "memoria non valida: $new_mib\n";
+        my $param = { memory => 0 + $clean_mem };
+
         if ($cur_swap == 0) {
             $param->{swap} = 0;
         } elsif ($cur_swap > $cur_mem) {
             # PVE esprime lo swap come "memoria + swap": preserva il margine.
-            $param->{swap} = $new_mib + ($cur_swap - $cur_mem);
+            my $swap = int($new_mib + ($cur_swap - $cur_mem));
+            my ($clean_swap) = ($swap =~ m/^(\d+)$/)
+                or die "swap calcolato non valido: $swap\n";
+            $param->{swap} = 0 + $clean_swap;
         }
 
         $errors = PVE::LXC::Config->update_pct_config(

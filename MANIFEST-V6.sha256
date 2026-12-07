@@ -1,7 +1,7 @@
 # MANIFEST V6 — baseline 2026-12-07 (nuova, dichiarata: nessuna storia pregressa)
 # Formato: sha256  size  mtime  percorso  natura  src/install  provenienza
-e9907f37b46bde85825dcd6c80c48a30b783cca2f42643d85550bcba7cc4be9a  src/ui/rammanager.js (39906 2026-12-07 15:17:00) [JS src]
-e9907f37b46bde85825dcd6c80c48a30b783cca2f42643d85550bcba7cc4be9a  /usr/share/pve-manager/js/pve-rammanager.js (39906 2026-12-07 14:51:49) [JS install]  -> MATCH
+084cc0c4200d1c638501b7423eb95c78be17d79d82a2750f599647a90211cf77  src/ui/rammanager.js (40025 2026-12-07 19:39:54) [JS src]
+084cc0c4200d1c638501b7423eb95c78be17d79d82a2750f599647a90211cf77  /usr/share/pve-manager/js/pve-rammanager.js (40025 2026-12-07 19:39:54) [JS install]  -> MATCH
 provenienza: corrispondenza dimostrata (hash); storia pregressa: NON DIMOSTRATA (no VCS)
 5ca3497aa75366b36774d0520220d44bb23568be1f3008e442aaddc8dacd9bcb  src/ui/rammanager-overview.js (23645 2026-12-07 19:00:11) [JS src]
 5ca3497aa75366b36774d0520220d44bb23568be1f3008e442aaddc8dacd9bcb  /usr/share/pve-manager/js/pve-rammanager-overview.js (23645 2026-12-07 19:00:11) [JS install]  -> MATCH

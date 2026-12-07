@@ -16,19 +16,22 @@ Ext.ns('PVE.rammanager');
 Ext.define('PVE.rammanager.Utils', {
     singleton: true,
 
+    // Delegati al formatter NATIVO PVE (Proxmox.Utils.format_size, unità
+    // IEC Ki/Mi/Gi/TiB): nessuna reimplementazione locale della
+    // formattazione dimensioni, stesso output del resto della WebGUI.
     fmtBytes: function(bytes) {
-        if (bytes === null || bytes === undefined) { return '-'; }
-        var g = bytes / 1073741824;
-        if (g >= 1) { return g.toFixed(2) + ' GiB'; }
-        return (bytes / 1048576).toFixed(0) + ' MiB';
+        if (bytes === null || bytes === undefined || isNaN(bytes)) {
+            return '-';
+        }
+        return Proxmox.Utils.format_size(Number(bytes));
     },
 
     fmtMib: function(mib) {
-        if (mib === null || mib === undefined || mib === '') { return '-'; }
-        var n = Number(mib);
-        if (isNaN(n)) { return '-'; }
-        if (n >= 1024) { return (n / 1024).toFixed(2) + ' GiB'; }
-        return n + ' MiB';
+        if (mib === null || mib === undefined || mib === '' ||
+            isNaN(Number(mib))) {
+            return '-';
+        }
+        return Proxmox.Utils.format_size(Number(mib) * 1048576);
     },
 
     fmtTolerance: function(v, target) {

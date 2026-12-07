@@ -84,6 +84,16 @@ sub run_cycle {
 
         next if !PVE::RAMManager::is_managed($params);
 
+        # Un container fermo non ha cgroup: non e' un guasto, e' lo stato
+        # normale di un guest spento (es. CT 1069 dopo l'incidente OOM).
+        # Marcarlo 'error' produceva un falso "problemi: 1" permanente in
+        # dashboard, che mascherava i guasti veri. Si usa uno stato dedicato
+        # 'stopped', distinto da 'error' (cgroup atteso ma non leggibile).
+        if (!PVE::RAMManager::is_running($vmid)) {
+            $self->set_state($vmid, 'stopped', 'container fermo: nessun cgroup');
+            next;
+        }
+
         my $stats = eval { PVE::RAMManager::read_memory_stats($vmid) };
         if (!$stats) {
             $self->set_state($vmid, 'error', 'cgroup non accessibile');
@@ -94,6 +104,13 @@ sub run_cycle {
         my $params_dec = { %$params };
         $params_dec->{recent_peak} = $s_rt->{peak_win}->{max}
             if $s_rt->{peak_win};
+        # Picco persistente: rappresenta quanto il daemon ha realmente
+        # richiesto da quando il servizio e' attivo. Prevale sul picco
+        # della finestra breve perche' non dimentica i transitori che
+        # hanno gia' causato OOM.
+        if (defined $s_rt->{peak_abs} && $s_rt->{peak_abs} > ($params_dec->{recent_peak} // 0)) {
+            $params_dec->{recent_peak} = $s_rt->{peak_abs};
+        }
         # Baseline OOM: memorizzata al primo campione utile e usata per
         # distinguere un OOM storico da uno NUOVO (memory.events e'
         # cumulativo). Un nuovo evento sospende le riduzioni del container.
@@ -101,6 +118,12 @@ sub run_cycle {
             $s_rt->{oom_baseline} = $stats->{oom_kill}
                 if !defined($s_rt->{oom_baseline});
             $params_dec->{oom_baseline} = $s_rt->{oom_baseline};
+        }
+        # Baseline pressione: stesso meccanismo, su memory.events "max".
+        if (defined($stats->{pressure_max})) {
+            $s_rt->{pressure_baseline} = $stats->{pressure_max}
+                if !defined($s_rt->{pressure_baseline});
+            $params_dec->{pressure_baseline} = $s_rt->{pressure_baseline};
         }
         my $decision = PVE::RAMManager::decide(
             $stats, $params_dec, $host->{available}, $params->{metric},
@@ -311,6 +334,13 @@ sub record_sample {
         $s->{oom_baseline} = $decision->{oom_kill};
         $s->{oom_blocked_ts} = time();
     }
+    # Riallinea anche la pressione: il blocco dura un ciclo, poi il nuovo
+    # valore diventa la base e le riduzioni possono riprendere solo se il
+    # fabbisogno viene riosservato.
+    if (($decision->{pressure_new} // 0) && defined($decision->{pressure_max})) {
+        $s->{pressure_baseline} = $decision->{pressure_max};
+        $s->{pressure_blocked_ts} = time();
+    }
     # Massimo consumo REALE osservato nella finestra recente: protegge da
     # daemon che assorbono memoria a ondate tra un campione e l'altro.
     # Si usa memory.current (usato), mai il valore di decisione (used_req),
@@ -320,6 +350,25 @@ sub record_sample {
     my $w = $s->{peak_win};
     if (!$w || $now - ($w->{ts} // 0) > 900 || $used >= ($w->{max} // 0)) {
         $s->{peak_win} = { max => $used, ts => $now };
+    }
+    # Picco persistente: il massimo assoluto visto dall'avvio del servizio.
+    # Non scade: serve a non dimenticare che il daemon ha gia' richiesto
+    # molta memoria (es. vextad del CT 1097). Un daemon riconfigurato o
+    # riavviato cambia comportamento, quindi il valore viene abbassato
+    # lentamente (decadimento 1%/campione) invece di essere azzerato.
+    if (!defined $s->{peak_abs}) {
+        # Al primo campione dopo un restart si parte dall'uso corrente.
+        # memory.peak NON e' utilizzabile come baseline: e' cumulativo dal
+        # boot del cgroup e include fasi non rappresentative (sync iniziale,
+        # import blocchi, vecchi limiti piu' alti). Su questa flotta supera
+        # spesso il limite attuale di 2-15 volte, quindi usarlo come floor
+        # bloccherebbe ogni riduzione. Il vero picco di regime viene appreso
+        # campione per campione e non scade (solo decadimento lento).
+        $s->{peak_abs} = $used;
+    } elsif ($used > $s->{peak_abs}) {
+        $s->{peak_abs} = $used;
+    } elsif ($s->{peak_abs} > 0) {
+        $s->{peak_abs} = int($s->{peak_abs} * 0.99);
     }
     return $s->{peak_win}->{max};
 }

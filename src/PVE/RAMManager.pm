@@ -202,7 +202,7 @@ my $defaults = {
     weight => 50,           # peso di allocazione 1..100
 };
 
-my $overridable = [qw(mode profile priority target_pct tolerance_pct
+my $overridable = [qw(profile priority target_pct tolerance_pct
     min_interval max_increase_pct max_decrease_pct min_memory max_memory
     host_reserve stability_samples metric group weight)];
 
@@ -293,6 +293,65 @@ sub _release_lock {
     rmdir $LOCK_FILE if -d $LOCK_FILE;
 }
 
+# Rimuove gli override per-container che non divergono dal livello superiore.
+#
+# Un override che ripete esattamente il valore globale (o di nodo/gruppo) non
+# aggiunge informazione e, cosa piu' grave, congela quel container: una
+# successiva modifica globale non lo raggiunge piu'. Era la causa della
+# dashboard che mostrava "automatico: 190" mentre il globale era 'monitor'.
+# 'mode' e 'enabled' non sono mai override di valore: 'mode' e' globale,
+# 'enabled' e' opt-in esplicito e resta.
+sub prune_redundant_overrides {
+    my ($cfg) = @_;
+
+    my $global = normalize_params($cfg->{global}, $defaults);
+    my $ct_all = $cfg->{containers} // {};
+
+    foreach my $vmid (keys %$ct_all) {
+        my $ct = $ct_all->{$vmid};
+        next if ref($ct) ne 'HASH';
+
+        # 'mode' non appartiene al container: eventuale residuo storico va
+        # eliminato perche' impedirebbe al controllo globale di agire.
+        delete $ct->{mode};
+
+        # Livello di confronto: globale, poi nodo, poi gruppo (se dichiarato).
+        my $eff = { %$global };
+        my $gname = $ct->{group} // '';
+        my $grp = $gname eq '' ? undef : $cfg->{groups}->{$gname};
+        if (ref($grp) eq 'HASH') {
+            foreach my $k (@$overridable) {
+                next if $k eq 'group';
+                $eff->{$k} = $grp->{$k} if exists $grp->{$k};
+            }
+        }
+
+        foreach my $k (@$overridable) {
+            next if !exists $ct->{$k};
+            if (!exists $eff->{$k}) {
+                delete $ct->{$k};
+                next;
+            }
+            my $a = $ct->{$k};
+            my $b = $eff->{$k};
+            # Confronto numerico quando entrambi sono numerici: evita di
+            # mantenere override solo per differenze di rappresentazione.
+            my $same = (defined($a) && defined($b)
+                && $a =~ m/^-?\d+(?:\.\d+)?$/
+                && $b =~ m/^-?\d+(?:\.\d+)?$/)
+                ? ($a == $b) : ("$a" eq "$b");
+            delete $ct->{$k} if $same;
+        }
+
+        # Un container senza override utili non occupa spazio in configurazione.
+        if (!keys %$ct) {
+            delete $ct_all->{$vmid};
+        }
+    }
+
+    return $cfg;
+}
+
 sub update_config {
     my ($code) = @_;
 
@@ -302,6 +361,7 @@ sub update_config {
         my $dc = cfs_read_file('datacenter.cfg') // {};
         my $cfg = load_config();
         my $ret = $code->($cfg);
+        prune_redundant_overrides($cfg);
         $res = $ret if defined $ret;
 
         my $payload = {
@@ -421,6 +481,14 @@ sub get_container_params {
             $source->{$k} = 'container';
         }
     }
+
+    # 'mode' NON e' un parametro di container: e' un controllo di sicurezza
+    # globale. Un override per-container impedirebbe alla modalita' globale
+    # (es. passaggio a 'monitor' o 'disabled' per emergenza) di avere effetto
+    # su quel container, lasciando il controller attivo contro la volonta'
+    # dell'operatore. Eventuali valori storici vengono ignorati e segnalati.
+    delete $ct->{mode} if exists $ct->{mode};
+    $source->{mode} = 'global';
 
     $params = normalize_params($params, $defaults);
     $params->{group} = $gname;
@@ -603,6 +671,28 @@ sub read_memory_stats {
     if ($ev =~ m/^oom_kill\s+(\d+)/m) {
         $res->{oom_kill} = $1 + 0;
     }
+    # Pressione pre-OOM: 'max N' conta quante volte il cgroup ha raggiunto
+    # memory.max ed e' dovuto ricorrere alla reclaim diretta. Cresce PRIMA
+    # dell'oom_kill e permette di sospendere le riduzioni in anticipo.
+    if ($ev =~ m/^max\s+(\d+)/m) {
+        $res->{pressure_max} = $1 + 0;
+    }
+
+    # Swap del cgroup (se presente): memoria non recuperabile via reclaim.
+    my $sw = PVE::Tools::file_read_firstline("$path/memory.swap.current");
+    $res->{swap} = $1 + 0 if defined($sw) && $sw =~ m/^(\d+)$/;
+
+    # PSI (pressure stall information): "some/full avg10" indicano quanto il
+    # cgroup e' rimasto in stallo per memoria. E' un segnale che cattura anche
+    # i transitori piu' brevi dell'intervallo di polling, perche' il kernel
+    # lo accumula in continuo. Valori alti = il daemon e' gia' in sofferenza.
+    my $psi = eval { PVE::Tools::file_get_contents("$path/memory.pressure") } // '';
+    if ($psi =~ m/^some\s+avg10=([\d.]+)/m) {
+        $res->{psi_some} = $1 + 0;
+    }
+    if ($psi =~ m/^full\s+avg10=([\d.]+)/m) {
+        $res->{psi_full} = $1 + 0;
+    }
 
     my $stat = eval { parse_memory_stat("$path/memory.stat") };
     if ($stat) {
@@ -697,6 +787,29 @@ sub band {
     return ($target_pct - $tolerance_pct, $target_pct + $tolerance_pct);
 }
 
+# Margine anti-OOM proporzionale al fabbisogno osservato.
+#
+# Un valore fisso (es. 96 MiB) e' sufficiente per container capienti ma
+# insufficiente per container piccoli con daemon a picco elevato: il CT 1097
+# (limite 384 MiB, vextad con picco anon ~374 MiB) e' stato ucciso proprio
+# perche' il margine non copriva il transitorio.
+#
+# Il margine combina una quota del fabbisogno con un pavimento assoluto:
+#   margine = max(floor, base * pct)
+# in modo che:
+#   - container piccoli ricevano un margine relativo utile;
+#   - container grandi non ricevano margini sproporzionati;
+#   - il pavimento protegga i casi di base molto ridotta.
+my $GUARD_FLOOR = 128 * 1024 * 1024;   # 128 MiB
+my $GUARD_PCT   = 25;                  # 25% del fabbisogno osservato
+
+sub guard_margin {
+    my ($base) = @_;
+    $base //= 0;
+    my $pct = $base * $GUARD_PCT / 100;
+    return $pct > $GUARD_FLOOR ? $pct : $GUARD_FLOOR;
+}
+
 # Decisione per un singolo campione.
 #   action: none | increase | decrease | skip
 sub decide {
@@ -717,6 +830,9 @@ sub decide {
     $res->{used_pct} = $used_pct;
     $res->{band} = [$lo, $hi];
     $res->{oom_kill} = $stats->{oom_kill} if defined $stats->{oom_kill};
+    $res->{pressure_max} = $stats->{pressure_max}
+        if defined $stats->{pressure_max};
+    $res->{peak} = $stats->{peak} if defined $stats->{peak};
 
     if ($used_pct >= $lo && $used_pct <= $hi) {
         return { %$res, action => 'none', reason => 'consumo nella banda' };
@@ -770,6 +886,14 @@ sub decide {
     my $oom_now = $stats->{oom_kill} // 0;
     my $oom_prev = $params->{oom_baseline};
     my $oom_new = (defined($oom_prev) && $oom_now > $oom_prev) ? 1 : 0;
+
+    # Pressione pre-OOM: se il cgroup ha toccato memory.max, il daemon e' gia'
+    # andato in reclaim diretta. Ridurre in questa condizione significa
+    # garantire l'OOM successivo. Si usa l'incremento, non il cumulativo.
+    my $press_now = $stats->{pressure_max} // 0;
+    my $press_prev = $params->{pressure_baseline};
+    my $press_new = (defined($press_prev) && $press_now > $press_prev) ? 1 : 0;
+
     if ($dir eq 'decrease') {
         if ($oom_new) {
             return {
@@ -779,14 +903,64 @@ sub decide {
                     $oom_prev, $oom_now),
             };
         }
-        my $margin = 96 * 1024 * 1024;
+        # PSI: stall significativo per memoria anche senza OOM. Indica che il
+        # daemon sta gia' pagando la pressione; ridurre peggiorerebbe.
+        if (($stats->{psi_some} // 0) >= 10) {
+            return {
+                %$res, action => 'none',
+                reason => sprintf(
+                    'pressione memoria elevata (PSI some avg10=%.1f%%): riduzione sospesa',
+                    $stats->{psi_some}),
+            };
+        }
+        if ($press_new) {
+            return {
+                %$res, action => 'none', pressure_new => 1,
+                pressure_max => $press_now,
+                reason => sprintf(
+                    'pressione memoria: %d nuovi eventi "max" (%d -> %d), riduzioni sospese',
+                    $press_now - $press_prev, $press_prev, $press_now),
+            };
+        }
+        # Container con OOM storici o con forte pressione passata: il daemon
+        # ha gia' dimostrato di poter superare il limite. Il consumo
+        # istantaneo non basta: vextad passa da 100 a 400 MiB in meno di un
+        # secondo all'avvio, quindi il campionamento a 2s non lo vede.
+        # Riferimento affidabile: memory.peak del cgroup, che il kernel
+        # aggiorna in continuo. Il valore e' cumulativo, ma per questo tipo
+        # di daemon il massimo registrato e' esattamente cio' che serve a
+        # evitare il kill successivo.
+        my $high_pressure = ($stats->{pressure_max} // 0) >= 1000;
+        if (($stats->{oom_kill} // 0) > 0 || $high_pressure) {
+            my $base2 = $stats->{used} // 0;
+            $base2 = $stats->{anon}
+                if defined($stats->{anon}) && $stats->{anon} > $base2;
+            my $recent2 = $params->{recent_peak} // 0;
+            $base2 = $recent2 if $recent2 > $base2;
+            my $hist2 = $stats->{peak} // 0;
+            $base2 = $hist2 if $hist2 > $base2;
+            my $safe = $base2 + guard_margin($base2);
+            # Non scendere sotto il picco storico: e' la sola misura del
+            # massimo realmente toccato dal daemon in questo cgroup.
+            if ($new < $safe) {
+                return {
+                    %$res, action => 'none',
+                    reason => sprintf(
+                        'daemon in sofferenza (oom=%d, max=%d): limite non riducibile sotto %.0f MiB (proposti %.0f)',
+                        $stats->{oom_kill} // 0, $stats->{pressure_max} // 0,
+                        $safe / 1048576, $new / 1048576),
+                };
+            }
+        }
+        # Fabbisogno osservato: il massimo tra uso netto, memoria anonima
+        # (non recuperabile) e picco recente misurato dal controller.
         my $base = $stats->{used} // 0;
         $base = $stats->{anon}
             if defined($stats->{anon}) && $stats->{anon} > $base;
-        # Picco recente osservato dal controller (se fornito): evita di
-        # scendere sotto un consumo a ondate visto negli ultimi minuti.
         my $recent = $params->{recent_peak} // 0;
         $base = $recent if $recent > $base;
+
+        my $margin = guard_margin($base);
         my $floor = $base + $margin;
         $res->{used_req} = $base;
         $res->{peak} = $stats->{peak} if defined $stats->{peak};

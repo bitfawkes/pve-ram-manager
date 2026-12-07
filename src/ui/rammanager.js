@@ -58,6 +58,7 @@ Ext.define('PVE.rammanager.Utils', {
             waiting: { t: gettext('In attesa'), c: 'warning' },
             pending: { t: gettext('In approvazione'), c: 'warning' },
             'dry-run': { t: gettext('Simulazione'), c: 'warning' },
+            stopped: { t: gettext('Fermo'), c: '' },
             mismatch: { t: gettext('Disallineato'), c: 'warning' },
             error: { t: gettext('Errore'), c: 'critical' },
         };

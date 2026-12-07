@@ -249,7 +249,15 @@ Ext.define('PVE.rammanager.ContainerDetail', {
         ]).then(function(res) {
             if (me.destroyed || seq !== me.seq) { return; }
             var list = res[0] || [];
-            var d = list.length ? list[0] : {};
+            // Il container non e' piu' presente (distrutto durante la
+            // visualizzazione): nessun valore predefinito mostrato come
+            // reale; usciamo con un messaggio e senza aggiornare widget.
+            if (!list.length) {
+                me.setTitle(Ext.String.format(
+                    gettext('Container {0}'), me.vmid));
+                return;
+            }
+            var d = list[0];
             var p = d.params || {};
             var c = d.controller || {};
             me._params = p;

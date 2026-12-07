@@ -406,6 +406,15 @@ __PACKAGE__->register_method({
         my ($param) = @_;
 
         my $vmid = $param->{vmid};
+        # Esistenza reale del guest: stessa fonte autorevole usata da PVE
+        # (PVE::Cluster::get_vmlist, con cfs_update in guest_list) e stessa
+        # convenzione di errore di PVE::API2::Replication per un guest
+        # sconosciuto. Un CT spento resta presente nel vmlist: e' gestito.
+        my $ids = PVE::RAMManager::guest_list();
+        die "no such guest '$vmid'\n" if !defined($ids->{$vmid});
+        die "VMID $vmid is not a container\n"
+            if ($ids->{$vmid}->{type} // '') ne 'lxc';
+
         my $cfg = PVE::RAMManager::load_config();
         my ($params, $source) = PVE::RAMManager::get_container_params($cfg, $vmid);
 

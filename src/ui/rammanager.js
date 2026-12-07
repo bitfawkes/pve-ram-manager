@@ -885,6 +885,7 @@ Ext.define('PVE.rammanager.Panel', {
                 gettext('La modalita AUTOMATICO modifica realmente la RAM.') +
                 '</b><br/><br/>' + summary,
                 function(answer) {
+                    if (me.destroyed || (win && win.destroyed)) { return; }
                     if (answer === 'yes') { me.doBulk(vmids, patch, win); }
                 },
             );
@@ -895,6 +896,7 @@ Ext.define('PVE.rammanager.Panel', {
             gettext('Conferma applicazione'),
             summary,
             function(answer) {
+                if (me.destroyed || (win && win.destroyed)) { return; }
                 if (answer === 'yes') { me.doBulk(vmids, patch, win); }
             },
         );

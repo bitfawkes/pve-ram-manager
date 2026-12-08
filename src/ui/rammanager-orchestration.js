@@ -291,23 +291,34 @@ Ext.define('PVE.rammanager.Orchestration', {
                 { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' },
                   flex: 1, minWidth: 130,
                   renderer: Ext.htmlEncode },
-                { text: gettext('Gruppo'), dataIndex: 'group', filter: { type: 'string' }, width: 90,
+                { text: gettext('Gruppo'), dataIndex: 'group', filter: { type: 'string' },
+                  width: 85,
+                  // Pattern nativo PVE (pvemanagerlib.js: 201 colonne
+                  // hidden:true): le colonne secondarie sono nascoste per
+                  // difetto ma restano riattivabili dal menu intestazione.
+                  // La griglia vive in ~765px utili (PVE.node.Config con i
+                  // pannelli laterali aperti), quindi 13 colonne visibili
+                  // non ci stanno: si privilegiano i dati operativi.
+                  hidden: true,
                   renderer: function(v) {
                       return Ext.htmlEncode(v || '-');
                   } },
-                { text: gettext('Priorità'), dataIndex: 'priority', filter: { type: 'string' }, width: 80,
+                { text: gettext('Priorità'), dataIndex: 'priority', filter: { type: 'string' },
+                  width: 70,
                   renderer: PVE.rammanager.Utils.priorityRenderer },
-                { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' }, width: 95,
+                { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' },
+                  width: 85,
+                  hidden: true,
                   renderer: PVE.rammanager.Utils.modeRenderer },
                 { text: gettext('Assegnata'), dataIndex: 'current_mib',
-                  width: 90,
+                  width: 80,
                   renderer: PVE.rammanager.Utils.fmtMib },
-                { text: gettext('Usata'), dataIndex: 'used_mib', width: 85,
+                { text: gettext('Usata'), dataIndex: 'used_mib', width: 75,
                   renderer: PVE.rammanager.Utils.fmtMib },
                 // OOM: numero di terminazioni reali e delta rispetto alla
                 // baseline. Il delta in rosso segnala OOM recenti; il solo
                 // cumulativo (grande su container vecchi) non e' indicativo.
-                { text: gettext('OOM'), dataIndex: 'oom_kill', width: 80,
+                { text: gettext('OOM'), dataIndex: 'oom_kill', width: 70,
                   align: 'right',
                   renderer: function(v, meta, rec) {
                       if (v === null || v === undefined) { return '-'; }
@@ -324,7 +335,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                 // ordinabile, quindi il click sull'intestazione non faceva
                 // nulla. L'ordinamento avviene sul campo numerico
                 // used_pct_frac, non sul testo visualizzato.
-                { text: gettext('%'), dataIndex: 'used_pct_frac', width: 110,
+                { text: gettext('%'), dataIndex: 'used_pct_frac', width: 95,
                   tdCls: 'x-progressbar-default-cell',
                   xtype: 'widgetcolumn',
                   sortable: true,
@@ -334,9 +345,14 @@ Ext.define('PVE.rammanager.Orchestration', {
                       warningThreshold: 0.8,
                       criticalThreshold: 0.9,
                   } },
-                { text: gettext('Azione'), dataIndex: 'action', width: 100,
+                { text: gettext('Azione'), dataIndex: 'action', width: 90,
+                  // Ridondante: la riga e' gia' colorata per azione
+                  // (proxmox-warning-row / proxmox-invalid-row) e la barra
+                  // percentuale mostra la direzione. Nascosta per difetto,
+                  // riattivabile dal menu intestazione.
+                  hidden: true,
                   renderer: PVE.rammanager.Utils.actionRenderer },
-                { text: gettext('Stato'), dataIndex: 'state', width: 135,
+                { text: gettext('Stato'), dataIndex: 'state', width: 85,
                   renderer: function(v, meta, rec) {
                       var U = PVE.rammanager.Utils;
                       var m = U.stateMeta(v);
@@ -356,7 +372,8 @@ Ext.define('PVE.rammanager.Orchestration', {
                       return out;
                   } },
                 { text: gettext('Obiettivo'), dataIndex: 'target_mib',
-                  width: 90,
+                  width: 80,
+                  hidden: true,
                   renderer: function(v, meta, rec) {
                       // Con una proposta mostra la nuova dimensione; senza
                       // proposta il target coincide col limite corrente e la
@@ -365,7 +382,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                       return PVE.rammanager.Utils.fmtMib(v);
                   } },
                 { text: gettext('Motivo'), dataIndex: 'reason', flex: 2,
-                  minWidth: 180,
+                  minWidth: 80,
                   renderer: Ext.htmlEncode },
             ],
             tbar: [

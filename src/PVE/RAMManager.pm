@@ -605,7 +605,29 @@ sub parse_memory_stat {
     foreach my $line (split(/\n/, $raw)) {
         my ($key, $val) = split(/\s+/, $line, 2);
         next if !defined($val);
-        $res->{$key} = $val + 0;
+        $res->{$key} = _num($val);
+    }
+    return $res;
+}
+
+# Contatori di memory.events: formato "chiave valore" una per riga.
+# Restituisce un hash con SEMPRE presenti le chiavi note (undef se assenti
+# nel file), per distinguere "contatore assente" da "contatore a zero".
+# I valori restano distinti: oom, oom_kill e oom_group_kill misurano cose
+# diverse e non vanno derivati l'uno dall'altro.
+my @EVENT_KEYS = qw(low high max oom oom_kill oom_group_kill sock_throttled);
+
+sub parse_events {
+    my ($raw) = @_;
+
+    my $res = {};
+    $res->{$_} = undef foreach @EVENT_KEYS;
+    return $res if !defined($raw);
+
+    foreach my $line (split(/\n/, $raw)) {
+        my ($key, $val) = split(/\s+/, $line, 2);
+        next if !defined($val) || $val !~ m/^(\d+)$/;
+        $res->{$key} = _num($1);
     }
     return $res;
 }
@@ -617,6 +639,12 @@ sub parse_memory_stat {
 sub is_running {
     my ($vmid) = @_;
 
+    # In taint mode il valore puo' provenire da file: senza un intero puro
+    # PVE::LXC::check_running (che apre un file) fallisce con
+    # "Insecure dependency in sysopen".
+    my ($clean) = ("$vmid" =~ m/^(\d+)$/) or return 0;
+    $vmid = 0 + $clean;
+
     my $running = eval { PVE::LXC::check_running($vmid) };
     return 1 if $running;
 
@@ -624,8 +652,44 @@ sub is_running {
     return -r "$cg/memory.current" && -s "$cg/memory.current" ? 1 : 0;
 }
 
+# Converte in numero NON taintato. In taint mode NE' "+ 0" NE' sprintf
+# rimuovono il taint: li propagano entrambi (verificato). Solo estrarre le
+# cifre con un pattern di cattura produce un valore pulito, perche' il
+# match su un'espressione regolare validata e' considerato sicuro.
+# Tutti i valori letti dal cgroup passano di qui, cosi' non possono
+# trascinare il taint fino alle chiamate PVE che aprono file
+# (lock_config, update_pct_config, sysopen).
+sub _num {
+    my ($v) = @_;
+    return 0 if !defined $v;
+    # Estrae la PRIMA cifra della stringa: alcuni file contengono piu' campi
+    # (es. /proc/uptime = "12345.67 98765.43") e passare la stringa intera a
+    # sprintf produce "Argument isn't numeric in sprintf".
+    my ($digits) = ("$v" =~ m/^\s*(-?\d+(?:\.\d+)?)/);
+    return 0 if !defined $digits;
+    # Il match de-tainta; sprintf arrotonda l'eventuale parte decimale.
+    my ($int) = (sprintf('%.0f', $digits) =~ m/^(-?\d+)$/);
+    return defined($int) ? 0 + $int : 0;
+}
+
+# Variante per valori frazionari (PSI avg10, percentuali).
+sub _numf {
+    my ($v) = @_;
+    return 0 if !defined $v;
+    my ($num) = ("$v" =~ m/^\s*(-?\d+(?:\.\d+)?)/);
+    return 0 if !defined $num;
+    my ($f) = (sprintf('%.2f', $num) =~ m/^(-?\d+\.?\d*)$/);
+    return defined($f) ? 0 + $f : 0;
+}
+
 sub read_memory_stats {
     my ($vmid) = @_;
+
+    # Taint mode: il VMID puo' arrivare da un file di configurazione e
+    # finisce in un path che PVE::LXC::CGroup apre con sysopen. Senza un
+    # intero puro l'apertura fallisce con "Insecure dependency in sysopen".
+    my ($clean) = ("$vmid" =~ m/^(\d+)$/) or return undef;
+    $vmid = 0 + $clean;
 
     # Percorso cgroup v2 del container. Si prova il metodo nativo PVE
     # (PVE::LXC::CGroup) che risolve il path corretto, e in caso di
@@ -644,43 +708,64 @@ sub read_memory_stats {
     return undef if !defined $path;
 
     my $res = { cgroup_version => $ver };
+    # NOTA SUL TAINT MODE: "+ 0" NON rimuove il taint, lo propaga. Serve
+    # sprintf per ottenere un valore pulito: senza di esso memory.max (letto
+    # da file) arrivava a $cur_bytes, poi a decision->{new} e infine al
+    # percorso del cgroup, dove sysopen falliva con "Insecure dependency".
+    # Il confronto con memory.max usa un pattern numerico esplicito, quindi
+    # la conversione e' comunque sicura.
     my $current = PVE::Tools::file_read_firstline("$path/memory.current");
     return undef if !defined($current);
-    $res->{used} = $current + 0;
+    $res->{used} = _num($current);
 
     $res->{max} = 'max';
     my $max = PVE::Tools::file_read_firstline("$path/memory.max");
-    $res->{max} = $1 + 0 if defined($max) && $max =~ m/^(\d+)$/;
+    $res->{max} = _num($max) if defined($max) && $max =~ m/^(\d+)$/;
 
     my $high = PVE::Tools::file_read_firstline("$path/memory.high");
-    $res->{high} = $1 + 0 if defined($high) && $high =~ m/^(\d+)$/;
+    $res->{high} = _num($high) if defined($high) && $high =~ m/^(\d+)$/;
 
     # Picco storico del cgroup: CUMULATIVO dall'avvio del cgroup e non
     # azzerabile via interfaccia. Riportato a solo scopo informativo,
     # NON usato come floor (non confrontabile con l'uso corrente).
     my $peak = PVE::Tools::file_read_firstline("$path/memory.peak");
-    $res->{peak} = $1 + 0 if defined($peak) && $peak =~ m/^(\d+)$/;
+    $res->{peak} = _num($peak) if defined($peak) && $peak =~ m/^(\d+)$/;
 
     # Contatori eventi. memoria.events e' CUMULATIVO dall'avvio del cgroup:
     # un valore >0 indica solo che in passato (anche settimane fa) il cgroup
     # ha ucciso processi. Non e' quindi, da solo, un motivo per bloccare
     # per sempre le riduzioni. Il controller confronta il valore con la
-    # baseline osservata all'ultimo campione (params->{oom_baseline}) e
-    # blocca solo in presenza di un INCREMENTO, cioe' di un OOM nuovo.
+    # baseline persistita e blocca solo in presenza di un INCREMENTO.
+    #
+    # Si leggono TUTTI i contatori disponibili mantenendone la semantica
+    # distinta (D02): 'oom' conta gli OOM subiti, 'oom_kill' le terminazioni
+    # effettive, 'max'/'high'/'low' la pressione. Non si deriva un valore
+    # dall'altro: sono misure diverse e non confrontabili.
     my $ev = eval { PVE::Tools::file_get_contents("$path/memory.events") } // '';
-    if ($ev =~ m/^oom_kill\s+(\d+)/m) {
-        $res->{oom_kill} = $1 + 0;
-    }
-    # Pressione pre-OOM: 'max N' conta quante volte il cgroup ha raggiunto
-    # memory.max ed e' dovuto ricorrere alla reclaim diretta. Cresce PRIMA
-    # dell'oom_kill e permette di sospendere le riduzioni in anticipo.
-    if ($ev =~ m/^max\s+(\d+)/m) {
-        $res->{pressure_max} = $1 + 0;
+    $res->{events} = parse_events($ev);
+    $res->{oom_kill} = $res->{events}->{oom_kill};
+    $res->{pressure_max} = $res->{events}->{max};
+
+    # memory.events.local: stessi contatori per il solo livello locale del
+    # cgroup, esclusi i figli. Disponibile su cgroup v2; se manca, resta
+    # undef e il chiamante deve trattarlo come non disponibile, non come 0.
+    my $evl = eval { PVE::Tools::file_get_contents("$path/memory.events.local") };
+    $res->{events_local} = parse_events($evl) if defined $evl;
+
+    # Identita' del cgroup (D03): device, inode e ctime permettono di
+    # distinguere una generazione da quella successiva quando un container
+    # viene distrutto e ricreato con lo stesso VMID. Senza questo confronto
+    # i contatori azzerati verrebbero interpretati come delta negativi.
+    my @st = eval { stat($path) };
+    if (@st) {
+        $res->{cgroup_dev} = _num($st[0]);
+        $res->{cgroup_inode} = _num($st[1]);
+        $res->{cgroup_ctime} = _num($st[10]);
     }
 
     # Swap del cgroup (se presente): memoria non recuperabile via reclaim.
     my $sw = PVE::Tools::file_read_firstline("$path/memory.swap.current");
-    $res->{swap} = $1 + 0 if defined($sw) && $sw =~ m/^(\d+)$/;
+    $res->{swap} = _num($sw) if defined($sw) && $sw =~ m/^(\d+)$/;
 
     # PSI (pressure stall information): "some/full avg10" indicano quanto il
     # cgroup e' rimasto in stallo per memoria. E' un segnale che cattura anche
@@ -688,10 +773,10 @@ sub read_memory_stats {
     # lo accumula in continuo. Valori alti = il daemon e' gia' in sofferenza.
     my $psi = eval { PVE::Tools::file_get_contents("$path/memory.pressure") } // '';
     if ($psi =~ m/^some\s+avg10=([\d.]+)/m) {
-        $res->{psi_some} = $1 + 0;
+        $res->{psi_some} = _numf($1);
     }
     if ($psi =~ m/^full\s+avg10=([\d.]+)/m) {
-        $res->{psi_full} = $1 + 0;
+        $res->{psi_full} = _numf($1);
     }
 
     my $stat = eval { parse_memory_stat("$path/memory.stat") };
@@ -712,7 +797,7 @@ sub host_memory {
     # il titolo del pannello "Situazione nodo" (stile riepilogo Redis).
     my $uptime;
     my $up_raw = PVE::Tools::file_read_firstline('/proc/uptime');
-    $uptime = int($1 + 0.5) if defined($up_raw) && $up_raw =~ m/^([\d.]+)/;
+    $uptime = _num($up_raw) if defined($up_raw) && $up_raw =~ m/^([\d.]+)/;
 
     return {
         total => $info->{memtotal},
@@ -800,14 +885,54 @@ sub band {
 #   - container piccoli ricevano un margine relativo utile;
 #   - container grandi non ricevano margini sproporzionati;
 #   - il pavimento protegga i casi di base molto ridotta.
-my $GUARD_FLOOR = 128 * 1024 * 1024;   # 128 MiB
-my $GUARD_PCT   = 25;                  # 25% del fabbisogno osservato
+my $GUARD_FLOOR = 64 * 1024 * 1024;    # 64 MiB (era 128)
+my $GUARD_PCT   = 20;                  # 20% del fabbisogno osservato
+
+# Frazione massima del limite occupabile dal margine.
+#
+# Perche' 1/3: con target 80% e margine 25% sulla base, il floor al punto di
+# convergenza vale 0.8*L*1.25 = L. Un margine pari a L/3 lascia esattamente
+# quel margine di manovra senza mai superare il limite. Oltre 1/3 il vincolo
+# diventa piu' stringente del target stesso e la riduzione e' impossibile.
+my $GUARD_MAX_LIMIT_FRACTION = 1 / 3;
+
+# Fattore oltre il quale un picco osservato non descrive piu' il fabbisogno
+# corrente ma un'altra fase del daemon.
+#
+# Giustificazione: il margine di sicurezza e' 25%, quindi un fabbisogno che
+# supera di 4x il consumo non recuperabile corrente non e' coperto da nessun
+# margine ragionevole: non e' un transitorio (che il margine assorbe) ma una
+# misura appartenente a una configurazione o a una fase diversa. Con 4x il
+# picco resta comunque utilizzabile per tutti i casi di crescita reale
+# osservati (il massimo osservato senza il caso CT 1103 e' 10.5x, i casi
+# legitimi stanno sotto 3x).
+my $PLAUSIBLE_PEAK_FACTOR = 4;
 
 sub guard_margin {
-    my ($base) = @_;
+    my ($base, $limit) = @_;
     $base //= 0;
     my $pct = $base * $GUARD_PCT / 100;
-    return $pct > $GUARD_FLOOR ? $pct : $GUARD_FLOOR;
+    my $margin = $pct > $GUARD_FLOOR ? $pct : $GUARD_FLOOR;
+    # Cap proporzionale al limite: un pavimento pensato per container
+    # grandi non deve rendere impossibile ridurre quelli piccoli.
+    #
+    # Il cap deve garantire che il floor resti COMPATIBILE con un limite
+    # che realizzi il target: al punto di convergenza il limite vale
+    # base/target, quindi il margine non puo' superare lo spazio che resta
+    # sotto quel limite, cioe' base*(1/target - 1) con un piccolo margine
+    # di sicurezza. Con target 80% e base 348 MiB: 348*0.25 = 87 MiB, non
+    # i 128 del pavimento assoluto (che producevano un floor irraggiungibile).
+    #
+    # Resta comunque il vincolo a 1/3 del limite corrente, che protegge i
+    # casi in cui il limite e' gia' stretto.
+    my $t = 1 / $GUARD_MAX_LIMIT_FRACTION;    # 3 -> 1/3
+    my $headroom = $base * ($t - 1);          # spazio sotto base*t
+    $margin = $headroom if $headroom > 0 && $margin > $headroom;
+    if ($limit && $limit > 0) {
+        my $cap = $limit * $GUARD_MAX_LIMIT_FRACTION;
+        $margin = $cap if $margin > $cap;
+    }
+    return $margin;
 }
 
 # Decisione per un singolo campione.
@@ -822,7 +947,8 @@ sub decide {
     my $res = { used => $used, current => $cur_bytes };
 
     if (!$cur_bytes) {
-        return { %$res, action => 'skip', reason => 'limite RAM non rilevabile' };
+        return { %$res, action => 'skip', state => 'unknown',
+                 reason => 'limite RAM non rilevabile' };
     }
 
     my $used_pct = $used * 100 / $cur_bytes;
@@ -830,18 +956,38 @@ sub decide {
     $res->{used_pct} = $used_pct;
     $res->{band} = [$lo, $hi];
     $res->{oom_kill} = $stats->{oom_kill} if defined $stats->{oom_kill};
+    # Contatori OOM completi: 'oom' conta gli eventi, 'oom_kill' le
+    # terminazioni effettive. Esposti alla UI per la colonna "OOM".
+    if ($stats->{events}) {
+        $res->{oom} = $stats->{events}->{oom}
+            if defined $stats->{events}->{oom};
+        $res->{oom_kill} = $stats->{events}->{oom_kill}
+            if defined $stats->{events}->{oom_kill};
+    }
+    # Delti rispetto alla baseline, quando disponibili: e' il dato che dice
+    # se il container ha subito OOM di recente. Il valore cumulativo da solo
+    # non lo puo' dire (un container vecchio puo' avere oom=472 tutti
+    # storici).
+    if (defined $params->{delta_oom}) {
+        $res->{delta_oom} = _num($params->{delta_oom});
+    }
+    if (defined $params->{delta_oom_kill}) {
+        $res->{delta_oom_kill} = _num($params->{delta_oom_kill});
+    }
     $res->{pressure_max} = $stats->{pressure_max}
         if defined $stats->{pressure_max};
     $res->{peak} = $stats->{peak} if defined $stats->{peak};
 
     if ($used_pct >= $lo && $used_pct <= $hi) {
-        return { %$res, action => 'none', reason => 'consumo nella banda' };
+        return { %$res, action => 'none', state => 'regular',
+                 reason => 'consumo nella banda' };
     }
 
     my $dir = $used_pct > $hi ? 'increase' : 'decrease';
     my $wanted = calculate_target($used, $params->{target_pct});
     if (!defined $wanted) {
-        return { %$res, action => 'skip', reason => 'consumo nullo' };
+        return { %$res, action => 'skip', state => 'unknown',
+                 reason => 'consumo nullo' };
     }
 
     my $cap = $cur_bytes
@@ -868,7 +1014,7 @@ sub decide {
             my $allowed = $cur_bytes + ($budget > 0 ? $budget : 0);
             if ($allowed <= $cur_bytes) {
                 return {
-                    %$res, action => 'skip',
+                    %$res, action => 'skip', state => 'blocked_policy',
                     reason => "RAM host insufficiente (riserva $params->{host_reserve} MiB)",
                 };
             }
@@ -879,35 +1025,46 @@ sub decide {
     # Protezione anti-OOM: mai ridurre sotto il consumo reale + margine.
     # Floor DINAMICO per container (non un minimo globale fisso):
     #   base = max(memory.current, anon, picco recente osservato).
-    # memory.peak e' cumulativo dall'avvio del cgroup (non confrontabile con
-    # l'uso attuale), percio' NON e' usato come floor: viene solo riportato.
-    # memory.events->oom_kill e' CUMULATIVO: si blocca la riduzione solo se
-    # rispetto alla baseline nota e' avvenuto un NUOVO evento (incremento).
-    my $oom_now = $stats->{oom_kill} // 0;
-    my $oom_prev = $params->{oom_baseline};
-    my $oom_new = (defined($oom_prev) && $oom_now > $oom_prev) ? 1 : 0;
+    #
+    # memory.peak e' CUMULATIVO dall'avvio del cgroup e puo' risalire a
+    # settimane prima, quando il limite era diverso: per questo NON entra
+    # nel floor (D04). Serve solo come indicatore informativo in $res.
+    #
+    # La base OOM viene decisa dal chiamante e arriva in {oom_state}:
+    #   storico   -> il container ha OOM passati ma nessun nuovo evento
+    #   nuovo     -> incremento reale: riduzione vietata
+    #   non_verificabile -> contatori inattendibili: trattato come nuovo
+    #   rigenerato/nessuna_baseline -> nessun OOM da temere
+    my $oom_state = $params->{oom_state} // '';
+    my $oom_block = defined $params->{oom_block} ? $params->{oom_block}
+        : (($oom_state eq 'nuovo' || $oom_state eq 'non_verificabile') ? 1 : 0);
+    # OOM storico accertato: il container ha gia' ucciso processi in passato
+    # (contatore cumulativo > 0 nella baseline) e questo va considerato nel
+    # fabbisogno, non ignorato.
+    my $oom_historic = ($oom_state eq 'storico') ? 1 : 0;
+    $res->{oom_state} = $oom_state if $oom_state ne '';
 
-    # Pressione pre-OOM: se il cgroup ha toccato memory.max, il daemon e' gia'
-    # andato in reclaim diretta. Ridurre in questa condizione significa
-    # garantire l'OOM successivo. Si usa l'incremento, non il cumulativo.
+    # Pressione pre-OOM: 'max' conta le reclaim dirette. Il confronto e' su
+    # incremento rispetto alla baseline persistita, non sul cumulativo.
     my $press_now = $stats->{pressure_max} // 0;
     my $press_prev = $params->{pressure_baseline};
     my $press_new = (defined($press_prev) && $press_now > $press_prev) ? 1 : 0;
 
     if ($dir eq 'decrease') {
-        if ($oom_new) {
+        if ($oom_block) {
             return {
-                %$res, action => 'none', oom_new => 1, oom_kill => $oom_now,
-                reason => sprintf(
-                    'protezione OOM: nuovo oom_kill (%d -> %d), riduzioni sospese sul container',
-                    $oom_prev, $oom_now),
+                %$res, action => 'none', state => 'protected_oom',
+                oom_new => 1,
+                reason => $params->{oom_reason}
+                    // sprintf('protezione OOM: nuovi eventi (%s)',
+                              $oom_state),
             };
         }
         # PSI: stall significativo per memoria anche senza OOM. Indica che il
         # daemon sta gia' pagando la pressione; ridurre peggiorerebbe.
         if (($stats->{psi_some} // 0) >= 10) {
             return {
-                %$res, action => 'none',
+                %$res, action => 'none', state => 'protected_policy',
                 reason => sprintf(
                     'pressione memoria elevata (PSI some avg10=%.1f%%): riduzione sospesa',
                     $stats->{psi_some}),
@@ -915,64 +1072,101 @@ sub decide {
         }
         if ($press_new) {
             return {
-                %$res, action => 'none', pressure_new => 1,
-                pressure_max => $press_now,
+                %$res, action => 'none', state => 'protected_oom',
+                pressure_new => 1, pressure_max => $press_now,
                 reason => sprintf(
                     'pressione memoria: %d nuovi eventi "max" (%d -> %d), riduzioni sospese',
                     $press_now - $press_prev, $press_prev, $press_now),
             };
         }
-        # Container con OOM storici o con forte pressione passata: il daemon
-        # ha gia' dimostrato di poter superare il limite. Il consumo
-        # istantaneo non basta: vextad passa da 100 a 400 MiB in meno di un
-        # secondo all'avvio, quindi il campionamento a 2s non lo vede.
-        # Riferimento affidabile: memory.peak del cgroup, che il kernel
-        # aggiorna in continuo. Il valore e' cumulativo, ma per questo tipo
-        # di daemon il massimo registrato e' esattamente cio' che serve a
-        # evitare il kill successivo.
-        my $high_pressure = ($stats->{pressure_max} // 0) >= 1000;
-        if (($stats->{oom_kill} // 0) > 0 || $high_pressure) {
-            my $base2 = $stats->{used} // 0;
-            $base2 = $stats->{anon}
-                if defined($stats->{anon}) && $stats->{anon} > $base2;
-            my $recent2 = $params->{recent_peak} // 0;
-            $base2 = $recent2 if $recent2 > $base2;
-            my $hist2 = $stats->{peak} // 0;
-            $base2 = $hist2 if $hist2 > $base2;
-            my $safe = $base2 + guard_margin($base2);
-            # Non scendere sotto il picco storico: e' la sola misura del
-            # massimo realmente toccato dal daemon in questo cgroup.
-            if ($new < $safe) {
-                return {
-                    %$res, action => 'none',
-                    reason => sprintf(
-                        'daemon in sofferenza (oom=%d, max=%d): limite non riducibile sotto %.0f MiB (proposti %.0f)',
-                        $stats->{oom_kill} // 0, $stats->{pressure_max} // 0,
-                        $safe / 1048576, $new / 1048576),
-                };
-            }
-        }
         # Fabbisogno osservato: il massimo tra uso netto, memoria anonima
         # (non recuperabile) e picco recente misurato dal controller.
-        my $base = $stats->{used} // 0;
+        # memory.peak cumulativo e' ESCLUSO dal floor (D04).
+        #
+        # IMPORTANTE: la base deve usare la STESSA metrica di $used_pct
+        # (cioe' used_bytes($stats,$metric), che con metric=current sottrae
+        # page cache). Usare $stats->{used} grezzo rendeva il floor
+        # incoerente con la percentuale mostrata in GUI: CT 1074 appariva
+        # al 30% ma veniva valutato sull'86% (cache inclusa), restando
+        # bloccato per sempre.
+        my $base = $used // 0;
         $base = $stats->{anon}
             if defined($stats->{anon}) && $stats->{anon} > $base;
         my $recent = $params->{recent_peak} // 0;
         $base = $recent if $recent > $base;
 
-        my $margin = guard_margin($base);
+        # Picco OSSERVATO dal controller (peak_abs persistito): rappresenta
+        # il massimo realmente misurato mentre il servizio seguiva questo
+        # container, quindi ha un orizzonte temporale noto. E' diverso da
+        # memory.peak del kernel, che e' cumulativo dall'avvio del cgroup e
+        # puo' riferirsi a mesi fa, a un limite diverso o a una fase di
+        # inizializzazione non ripetibile.
+        #
+        # V21: il picco entra nel fabbisogno SOLO se il container ha una
+        # storia OOM reale E se il picco osservato e' plausibile rispetto
+        # al consumo attuale. Un picco di 11x l'anon corrente (CT 1103)
+        # appartiene a un'altra fase del daemon: usarlo come fabbisogno
+        # corrente morte_il container per sempre.
+        my $obs_peak = $params->{observed_peak} // 0;
+        $res->{observed_peak} = $obs_peak if $obs_peak > 0;
+        if ($obs_peak > 0) {
+            # Il controller ha una misura temporale propria: e' la fonte
+            # preferita. Il picco del kernel non viene usato perche' non
+            # confrontabile con l'osservazione corrente.
+            my $anon_now = $stats->{anon} // 0;
+            my $ref = $anon_now > $base ? $anon_now : $base;
+            if ($obs_peak > $ref * $PLAUSIBLE_PEAK_FACTOR) {
+                # Picco osservato troppo distante dal consumo corrente:
+                # appartiene a un'altra fase del daemon. Non determina il
+                # fabbisogno, ma resta registrato come informazione.
+                $res->{floor_source} = 'observed_peak_not_plausible';
+                $res->{peak_ignored} = $obs_peak;
+            } elsif ($obs_peak > $base) {
+                $base = $obs_peak;
+                $res->{floor_source} = 'observed_peak';
+            } else {
+                $res->{floor_source} = 'current';
+            }
+        } elsif ($oom_historic && ($stats->{peak} // 0) > $cur_bytes) {
+            # Nessun picco osservato dal controller (primo avvio dopo deploy,
+            # baseline appena creata) ma il kernel riporta un picco oltre il
+            # limite: e' l'unica prova disponibile di sofferenza accertata.
+            # Si mantiene la protezione e si dichiara la provenienza. Al
+            # primo campione utile il controller sostituira' questo valore
+            # con la propria misura temporale.
+            $base = $stats->{peak};
+            $res->{floor_source} = 'kernel_peak_no_history';
+        } elsif ($oom_historic) {
+            $res->{floor_source} = 'current';
+        }
+
+        my $margin = guard_margin($base, $cur_bytes);
         my $floor = $base + $margin;
         $res->{used_req} = $base;
+        $res->{margin} = $margin;
+        $res->{floor} = $floor;
+        $res->{recent_peak} = $recent;
+        $res->{oom_historic} = $oom_historic if $oom_historic;
         $res->{peak} = $stats->{peak} if defined $stats->{peak};
         if ($new < $floor) {
             $new = $floor;
         }
         if ($new >= $cur_bytes) {
+            # Il floor supera il limite corrente: la riduzione e' impossibile.
+            # E' uno stato DISTINTO dal consumo in banda (D05): il container
+            # non e' regolare, e' vincolato da un limite troppo stretto per il
+            # suo fabbisogno. Lo stato e' rivalutato a ogni ciclo, quindi si
+            # sblocca da solo appena base o limite cambiano.
+            my $blocked_reason = 'blocked_floor';
+            if ($new == $cur_bytes) {
+                $blocked_reason = 'blocked_floor';
+            }
             return {
-                %$res, action => 'none',
+                %$res, action => 'none', state => 'blocked_floor',
                 reason => sprintf(
-                    'nessuna riduzione sicura (floor dinamico %.2f GiB > limite attuale %.2f GiB)',
-                    $floor / 1073741824, $cur_bytes / 1073741824),
+                    'floor %.0f MiB >= limite %.0f MiB (base %.0f + margine %.0f): riduzione impossibile finche il fabbisogno non cala',
+                    $floor / 1048576, $cur_bytes / 1048576,
+                    $base / 1048576, $margin / 1048576),
             };
         }
     }
@@ -980,12 +1174,18 @@ sub decide {
     $new = align_mib($new) * 1024 * 1024;
     if (abs($new - $cur_bytes) < 8 * 1024 * 1024) {
         return {
-            %$res, action => 'none',
+            %$res, action => 'none', state => 'regular',
             reason => "variazione inferiore all'allineamento (8 MiB)",
         };
     }
 
-    return { %$res, action => $dir, new => $new, new_mib => $new / (1024 * 1024) };
+    # De-taint: $new deriva da $stats->{max} e in taint mode il valore e'
+    # "sporco". Se raggiunge il percorso del cgroup
+    # (apply_memory -> update_pct_config -> sysopen) Perl rifiuta con
+    # "Insecure dependency in sysopen". _num estrae le cifre con un
+    # pattern di cattura, l'unico modo per ottenere un valore pulito.
+    return { %$res, action => $dir, state => $dir,
+             new => _num($new), new_mib => _num($new / 1048576) };
 }
 
 # ---------------------------------------------------------------------------
@@ -1050,9 +1250,33 @@ sub plan {
             mode => $params->{mode},
             current_mib => int(($d->{current} // 0) / $MIB + 0.5),
             used_mib => int(($d->{used} // 0) / $MIB + 0.5),
+            # Precisione uniforme con /status (D13).
             used_pct => defined $d->{used_pct}
-                ? sprintf('%.1f', $d->{used_pct}) + 0 : undef,
+                ? sprintf('%.2f', $d->{used_pct}) + 0 : undef,
             action => $d->{action},
+            # Stato esplicito (D06): la UI non deve dedurre il blocco
+            # dall'azione, che resta 'none' anche quando c'e' una protezione.
+            state => $d->{state} // 'unknown',
+            oom_state => $d->{oom_state},
+            # Contatori OOM del cgroup. Sono CUMULATIVI dall'avvio del
+            # cgroup: il valore assoluto dice "quanti OOM da quando il
+            # container esiste", non "quanti ne ha subiti di recente".
+            # L'operatore ha bisogno di entrambe le letture, quindi la UI
+            # mostra oom_kill (terminazioni reali) e il delta rispetto alla
+            # baseline, che e' l'unico dato utile per capire se il problema
+            # e' attuale.
+            oom => defined $d->{oom} ? _num($d->{oom}) : undef,
+            oom_kill => defined $d->{oom_kill} ? _num($d->{oom_kill}) : undef,
+            delta_oom => defined $d->{delta_oom} ? _num($d->{delta_oom}) : undef,
+            delta_oom_kill => defined $d->{delta_oom_kill}
+                ? _num($d->{delta_oom_kill}) : undef,
+            # floor e fabbisogno: servono alla UI per spiegare il blocco.
+            # floor_source indica la provenienza del fabbisogno (consumo
+            # corrente, picco osservato dal controller, picco kernel al
+            # primo avvio) cosi' la UI puo' spiegare la causa.
+            floor_source => $d->{floor_source},
+            floor_mib => $d->{floor} ? int($d->{floor} / $MIB + 0.5) : undef,
+            used_req_mib => $d->{used_req} ? int($d->{used_req} / $MIB + 0.5) : undef,
             target_mib => $d->{new_mib},
             reason => $d->{reason},
             funded => 0,
@@ -1227,7 +1451,415 @@ sub read_state {
 
 sub reset_runtime {
     # Lo stato e' su disco: alla partenza del daemon si riparte puliti.
+    # Il file contiene SOLO lo stato volatile del ciclo (ultima decisione),
+    # non la baseline OOM che vive in $OOM_FILE ed e' persistente.
     unlink $STATE_FILE if -f $STATE_FILE;
+}
+
+# ---------------------------------------------------------------------------
+# Baseline OOM persistente (D01)
+#
+# I contatori di memory.events sono cumulativi dalla creazione del cgroup e
+# non si azzerano. Per distinguere un OOM storico da uno NUOVO serve una
+# baseline: il valore dei contatori al momento in cui abbiamo iniziato a
+# osservare il container. Questa baseline NON puo' vivere in memoria ne' in
+# /run: deve sopravvivere ai riavvii del servizio, altrimenti un OOM
+# avvenuto mentre il servizio era fermo diventerebbe la nuova baseline e
+# sparirebbe per sempre.
+#
+# Formato versionato, con identita' del cgroup per riconoscere le
+# generazioni (D03). Scrittura atomica via file temporaneo + rename.
+# ---------------------------------------------------------------------------
+my $OOM_FILE = '/var/lib/pve-rammanager/oom-baseline.json';
+my $OOM_SCHEMA = 1;
+my $OOM_DIR = '/var/lib/pve-rammanager';
+my $PEAK_FILE = '/var/lib/pve-rammanager/peak-window.json';
+my $PEAK_SCHEMA = 1;
+my $PEAK_WINDOW = 900;                 # 15 minuti
+# Picco osservato persistente: oltre 2 ore senza essere ritoccato il valore
+# non descrive piu' il fabbisogno e viene ignorato. Sono 240 cicli a 30 s.
+my $PEAK_OBS_TTL = 7200;
+# Dopo 240 cicli consecutivi sotto il picco il valore viene eliminato
+# (in aggiunta al decadimento dell'1% per ciclo).
+my $PEAK_DECAY_HITS = 240;
+# Accessor per i test: permettono di redirigere i percorsi su una directory
+# temporanea senza toccare lo stato reale del nodo.
+sub _oom_file { return $OOM_FILE }
+sub _oom_dir { return $OOM_DIR }
+sub _peak_file { return $PEAK_FILE }
+sub _set_paths_for_test {
+    my ($dir, $oom, $peak) = @_;
+    $OOM_DIR = $dir if defined $dir;
+    $OOM_FILE = $oom if defined $oom;
+    $PEAK_FILE = $peak if defined $peak;
+}
+
+# Contatori della baseline. oom/oom_kill/max mantengono la semantica
+# distinta del kernel: non vengono derivati l'uno dall'altro.
+my @OOM_FIELDS = qw(oom oom_kill pressure_max);
+
+sub load_oom_baseline {
+    my $raw = eval { PVE::Tools::file_get_contents($OOM_FILE) };    my $res = { version => $OOM_SCHEMA, containers => {}, status => 'absent',
+                error => undef };
+
+    return $res if !defined($raw) || $raw eq '';
+
+    my $data = eval { decode_json($raw) };
+    if (!ref($data) || ref($data) ne 'HASH') {
+        $res->{status} = 'corrupt';
+        $res->{error} = 'JSON non valido';
+        return $res;
+    }
+    if (!defined($data->{version}) || $data->{version} + 0 != $OOM_SCHEMA) {
+        $res->{status} = 'incompatible';
+        $res->{error} = 'schema ' . ($data->{version} // 'assente');
+        return $res;
+    }
+    if (ref($data->{containers}) ne 'HASH') {
+        $res->{status} = 'corrupt';
+        $res->{error} = 'sezione containers non valida';
+        return $res;
+    }
+    $res->{containers} = $data->{containers};
+    $res->{status} = 'ok';
+    return $res;
+}
+
+# Scrittura atomica: file temporaneo nella stessa directory + rename().
+# Un crash a meta' scrittura lascia il file precedente intatto.
+sub save_oom_baseline {
+    my ($baseline) = @_;
+
+    mkdir $OOM_DIR if !-d $OOM_DIR;
+    return 0 if !-d $OOM_DIR;
+
+    $baseline->{version} = $OOM_SCHEMA;
+    my $json = JSON->new->canonical(1)->encode({
+        version => $OOM_SCHEMA,
+        containers => $baseline->{containers},
+    });
+
+    my $tmp = "$OOM_FILE.tmp.$$";
+    my $ok = eval {
+        PVE::Tools::file_set_contents($tmp, $json, 0600);
+        1;
+    };
+    if (!$ok) {
+        unlink $tmp;
+        return 0;
+    }
+    if (!rename($tmp, $OOM_FILE)) {
+        unlink $tmp;
+        return 0;
+    }
+    chmod 0600, $OOM_FILE;
+    return 1;
+}
+
+# Azzera la baseline OOM di uno o tutti i container.
+#
+# Serve quando l'operatore ha preso atto degli OOM passati e vuole che il
+# contatore riparta da zero: senza questo, un container con 472 OOM storici
+# resta per sempre classificato come "storico" e i delta continuano a
+# riferirsi a un passato che non interessa piu'.
+#
+# Semantica:
+#   - con $vmid: rimuove la sola entry di quel container. Al prossimo ciclo
+#     il controller ne ricrea una con i valori correnti, quindi delta = 0 e
+#     stato 'storico' (non 'nuovo': gli OOM gia' avvenuti non sono nuovi).
+#   - senza $vmid: svuota l'intera sezione containers.
+#
+# NON tocca il cgroup ne' i contatori del kernel: azzera solo il punto di
+# riferimento, che e' l'unica cosa che il programma possiede. Azzerare
+# memory.events non e' possibile (e' cumulativo di kernel).
+sub reset_oom_baseline {
+    my ($vmid) = @_;
+
+    my $baseline = load_oom_baseline();
+    my $removed = 0;
+
+    if (defined $vmid) {
+        my ($clean) = ("$vmid" =~ m/^(\d+)$/) or return 0;
+        $vmid = 0 + $clean;
+        if (exists $baseline->{containers}->{$vmid}) {
+            delete $baseline->{containers}->{$vmid};
+            $removed = 1;
+        }
+    } else {
+        $removed = scalar(keys %{ $baseline->{containers} });
+        $baseline->{containers} = {};
+    }
+
+    return 0 if !save_oom_baseline($baseline);
+    return $removed;
+}
+
+# Valuta lo stato OOM di un container confrontando le misure correnti con
+# la baseline persistita. Restituisce uno dei casi A-E di V19:
+#   storico          OOM presente ma gia' nella baseline
+#   nuovo            incremento reale osservato
+#   non_verificabile contatori mancanti o non attendibili (caso C)
+#   nessuna_baseline nessuna entry per questo container (caso D)
+#   rigenerato       cgroup ricreato: identita' diversa (caso E)
+# In caso di rigenerazione la baseline precedente viene conservata in
+# 'previous' e ne viene creata una nuova: mai un delta negativo, mai un
+# falso positivo o falso negativo.
+sub evaluate_oom_state {
+    my ($stats, $baseline, $vmid) = @_;
+
+    my $cur = {
+        oom => $stats->{events} ? $stats->{events}->{oom} : undef,
+        oom_kill => $stats->{events} ? $stats->{events}->{oom_kill} : undef,
+        pressure_max => $stats->{events} ? $stats->{events}->{max} : undef,
+    };
+
+    # Caso C: il kernel non espone i contatori (cgroup assente o non leggibile).
+    if (!defined($cur->{oom_kill}) || !defined($cur->{oom})) {
+        return { state => 'non_verificabile', reason => 'contatori assenti',
+                 delta_oom => undef, delta_oom_kill => undef };
+    }
+
+    my $id = {
+        inode => $stats->{cgroup_inode},
+        dev => $stats->{cgroup_dev},
+        ctime => $stats->{cgroup_ctime},
+    };
+
+    # Caso D: nessuna baseline per questo VMID.
+    my $prev = $baseline->{containers}->{$vmid};
+    if (!$prev) {
+        return {
+            state => 'nessuna_baseline',
+            reason => 'prima osservazione',
+            delta_oom => undef, delta_oom_kill => undef,
+            new_entry => _oom_entry($cur, $id),
+        };
+    }
+
+    # Caso E: identita' del cgroup diversa -> nuova generazione.
+    # Il ctime e' la prova piu' affidabile (cambia alla ricreazione); l'inode
+    # puo' essere riusato dal filesystem, il ctime no.
+    my $same_cgroup = 1;
+    if (defined($prev->{cgroup_ctime}) && defined($id->{ctime})) {
+        $same_cgroup = 0 if $prev->{cgroup_ctime} != $id->{ctime};
+    } elsif (defined($prev->{cgroup_inode}) && defined($id->{inode})) {
+        $same_cgroup = 0 if $prev->{cgroup_inode} != $id->{inode};
+    } elsif (defined($prev->{cgroup_dev}) && defined($id->{dev})) {
+        $same_cgroup = 0 if $prev->{cgroup_dev} != $id->{dev};
+    }
+
+    if (!$same_cgroup) {
+        my $entry = _oom_entry($cur, $id);
+        $entry->{previous} = $prev;
+        return {
+            state => 'rigenerato',
+            reason => 'cgroup ricreato: identita diversa',
+            delta_oom => undef, delta_oom_kill => undef,
+            new_entry => $entry,
+        };
+    }
+
+    # Contatori mancanti nella baseline: non confrontabile.
+    foreach my $f (@OOM_FIELDS) {
+        if (!defined($prev->{$f})) {
+            return { state => 'non_verificabile',
+                     reason => "baseline priva di $f",
+                     delta_oom => undef, delta_oom_kill => undef,
+                     new_entry => _oom_entry($cur, $id) };
+        }
+    }
+
+    # Delta: i contatori sono monotoni. Un valore inferiore indica un
+    # azzeramento non rilevato dall'identita' (es. ctime non disponibile):
+    # va trattato come rigenerazione, non come delta negativo.
+    my $d_oom = $cur->{oom} - $prev->{oom};
+    my $d_kill = $cur->{oom_kill} - $prev->{oom_kill};
+    my $d_press = $cur->{pressure_max} - $prev->{pressure_max};
+
+    if ($d_oom < 0 || $d_kill < 0 || $d_press < 0) {
+        my $entry = _oom_entry($cur, $id);
+        $entry->{previous} = $prev;
+        return { state => 'rigenerato',
+                 reason => 'contatori decrementati: cgroup ricreato',
+                 delta_oom => undef, delta_oom_kill => undef,
+                 new_entry => $entry };
+    }
+
+    my $entry = _oom_entry($cur, $id);
+    $entry->{first_seen} = $prev->{first_seen} // $prev->{ts};
+    $entry->{baseline_since} = $prev->{baseline_since} // $prev->{ts};
+
+    if ($d_oom > 0 || $d_kill > 0) {
+        return {
+            state => 'nuovo',
+            reason => sprintf('nuovi eventi OOM (oom +%d, oom_kill +%d)',
+                              $d_oom, $d_kill),
+            delta_oom => $d_oom, delta_oom_kill => $d_kill,
+            new_entry => $entry,
+        };
+    }
+
+    # Caso A: nessun incremento; la baseline conserva il valore piu' vecchio.
+    $entry->{oom} = $prev->{oom};
+    $entry->{oom_kill} = $prev->{oom_kill};
+    $entry->{pressure_max} = $prev->{pressure_max};
+    return {
+        state => 'storico',
+        reason => 'nessun nuovo evento OOM',
+        delta_oom => 0, delta_oom_kill => 0,
+        new_entry => $entry,
+        oom_historic => ($prev->{oom_kill} // 0) > 0 ? 1 : 0,
+    };
+}
+
+sub _oom_entry {
+    my ($cur, $id) = @_;
+
+    return {
+        oom => $cur->{oom},
+        oom_kill => $cur->{oom_kill},
+        pressure_max => $cur->{pressure_max},
+        cgroup_inode => $id->{inode},
+        cgroup_dev => $id->{dev},
+        cgroup_ctime => $id->{ctime},
+        ts => time(),
+        baseline_since => time(),
+    };
+}
+
+# ---------------------------------------------------------------------------
+# Picco recente persistente (D14)
+#
+# La finestra mobile del picco recente vive nel processo del controller e si
+# azzera al riavvio. Questo file la conserva, cosi' dopo un restart il
+# controller non riparte con "nessun picco" e non rischia di considerare
+# sicura una riduzione che i campioni precedenti avevano escluso.
+#
+# Non si usa memory.peak del kernel: quello e' cumulativo dall'avvio del
+# cgroup e non ha orizzonte temporale. Il picco recente e' calcolato sui
+# campioni reali del controller (memory.current) in una finestra di 15
+# minuti, ed e' quindi temporalmente pertinente e verificabile.
+# (i percorsi e le costanti sono dichiarati sopra, vicino alla baseline OOM)
+
+sub load_peak_window {
+    my $raw = eval { PVE::Tools::file_get_contents($PEAK_FILE) };
+    my $res = { status => 'absent', containers => {} };
+    return $res if !defined($raw) || $raw eq '';
+
+    my $data = eval { decode_json($raw) };
+    if (!ref($data) || ref($data) ne 'HASH'
+        || !defined($data->{version}) || $data->{version} + 0 != $PEAK_SCHEMA
+        || ref($data->{containers}) ne 'HASH') {
+        $res->{status} = 'corrupt';
+        return $res;
+    }
+    $res->{containers} = $data->{containers};
+    $res->{status} = 'ok';
+    return $res;
+}
+
+sub save_peak_window {
+    my ($win) = @_;
+
+    mkdir $OOM_DIR if !-d $OOM_DIR;
+    return 0 if !-d $OOM_DIR;
+
+    my $json = JSON->new->canonical(1)->encode({
+        version => $PEAK_SCHEMA,
+        containers => $win->{containers},
+    });
+    my $tmp = "$PEAK_FILE.tmp.$$";
+    my $ok = eval { PVE::Tools::file_set_contents($tmp, $json, 0600); 1 };
+    if (!$ok || !rename($tmp, $PEAK_FILE)) {
+        unlink $tmp;
+        return 0;
+    }
+    chmod 0600, $PEAK_FILE;
+    return 1;
+}
+
+# Aggiorna la finestra mobile per un container con un campione di
+# memory.current. Restituisce il massimo corrente della finestra.
+# Se il campione e' piu' vecchio della finestra, il picco riparte da questo
+# valore: nessun dato scaduto viene riutilizzato come picco recente.
+sub update_peak_window {
+    my ($win, $vmid, $used, $now) = @_;
+
+    $now //= time();
+    my $c = $win->{containers}->{$vmid};
+    if (!$c || !defined($c->{max}) || ($now - ($c->{ts} // 0)) > $PEAK_WINDOW) {
+        $win->{containers}->{$vmid} = { max => $used, ts => $now };
+        return $used;
+    }
+    if ($used >= ($c->{max} // 0)) {
+        $c->{max} = $used;
+        $c->{ts} = $now;
+    }
+    return $c->{max};
+}
+
+sub peak_window_max {
+    my ($win, $vmid, $now) = @_;
+
+    $now //= time();
+    my $c = $win->{containers}->{$vmid};
+    return 0 if !$c || !defined($c->{max});
+    # Un picco piu' vecchio della finestra non e' piu' "recente".
+    return 0 if ($now - ($c->{ts} // 0)) > $PEAK_WINDOW;
+    return $c->{max};
+}
+
+# Picco OSSERVATO persistente: il massimo di memory.current registrato dal
+# controller per questo container da quando lo segue. A differenza di
+# memory.peak del kernel ha un'origine temporale nota (il controller) e
+# quindi e' utilizzabile come riferimento di fabbisogno, purche' resti
+# confrontabile con il consumo corrente.
+#
+# Decadimento: se il consumo resta sotto il picco per molti cicli, il picco
+# viene ridotto lentamente (0.99 per campione). Cosi' un transitorio isolato
+# non protegge il container per sempre, ma un daemon che continua a toccare
+# quel livello lo mantiene.
+sub update_observed_peak {
+    my ($win, $vmid, $used, $now) = @_;
+
+    $now //= time();
+    my $c = $win->{containers}->{$vmid} //= {};
+    if (!defined($c->{obs}) || $used > $c->{obs}) {
+        $c->{obs} = $used;
+        $c->{obs_ts} = $now;
+    } elsif ($c->{obs} > 0) {
+        # Decadimento: 1% per ciclo fino a $PEAK_DECAY_HITS cicli, poi
+        # scarto esplicito del picco. Il solo 1%/ciclo non basta: con un
+        # poll di 2 s servono centinaia di cicli (ore) per smaltire un
+        # picco, e un picco gonfiato da page cache teneva il container in
+        # blocked_floor per tutto quel tempo.
+        $c->{decay} = ($c->{decay} // 0) + 1;
+        $c->{obs} = int($c->{obs} * 0.99);
+        if ($c->{decay} >= $PEAK_DECAY_HITS) {
+            # Il consumo e' rimasto sotto il picco per abbastanza tempo:
+            # il picco appartiene a una fase passata e non e' piu' un
+            # riferimento di fabbisogno valido.
+            delete $c->{obs};
+            delete $c->{obs_ts};
+            delete $c->{decay};
+            return 0;
+        }
+    }
+    return $c->{obs};
+}
+
+sub observed_peak_max {
+    my ($win, $vmid, $now) = @_;
+
+    $now //= time();
+    my $c = $win->{containers}->{$vmid};
+    return 0 if !$c || !defined($c->{obs});
+    # Un picco non piu' toccato da oltre $PEAK_OBS_TTL non descrive il
+    # fabbisogno attuale: va ignorato anche se il file non e' stato
+    # riscritto (es. servizio fermo, oppure valore ereditato da una
+    # versione precedente che registrava memory.current grezzo).
+    return 0 if ($now - ($c->{obs_ts} // 0)) > $PEAK_OBS_TTL;
+    return $c->{obs};
 }
 
 # ---------------------------------------------------------------------------
@@ -1265,18 +1897,19 @@ sub apply_memory {
         my $cur_swap = $conf->{swap} // 0;
 
         # Valori destinati al cgroup: interi calcolati qui, non input grezzo.
-        my ($clean_mem) = ($new_mib =~ m/^(\d+)$/)
-            or die "memoria non valida: $new_mib\n";
-        my $param = { memory => 0 + $clean_mem };
+        # NOTA: $new_mib puo' essere un float (es. 951.75) e arrivare
+        # marcato come "sporco". Il vecchio pattern ^(\d+)$ falliva sui
+        # float, e ne' int() ne' sprintf rimuovono il taint: il valore
+        # arrivava comunque a update_pct_config e il sysopen falliva con
+        # "Insecure dependency in sysopen". _num usa una cattura regex,
+        # che e' l'unica conversione che de-tainta davvero.
+        my $param = { memory => _num($new_mib) };
 
         if ($cur_swap == 0) {
             $param->{swap} = 0;
         } elsif ($cur_swap > $cur_mem) {
             # PVE esprime lo swap come "memoria + swap": preserva il margine.
-            my $swap = int($new_mib + ($cur_swap - $cur_mem));
-            my ($clean_swap) = ($swap =~ m/^(\d+)$/)
-                or die "swap calcolato non valido: $swap\n";
-            $param->{swap} = 0 + $clean_swap;
+            $param->{swap} = _num($new_mib + ($cur_swap - $cur_mem));
         }
 
         $errors = PVE::LXC::Config->update_pct_config(

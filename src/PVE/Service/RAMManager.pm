@@ -102,38 +102,71 @@ sub run_cycle {
 
         my $s_rt = $self->{runtime}->{$vmid} //= {};
         my $params_dec = { %$params };
-        $params_dec->{recent_peak} = $s_rt->{peak_win}->{max}
-            if $s_rt->{peak_win};
-        # Picco persistente: rappresenta quanto il daemon ha realmente
-        # richiesto da quando il servizio e' attivo. Prevale sul picco
-        # della finestra breve perche' non dimentica i transitori che
-        # hanno gia' causato OOM.
-        if (defined $s_rt->{peak_abs} && $s_rt->{peak_abs} > ($params_dec->{recent_peak} // 0)) {
-            $params_dec->{recent_peak} = $s_rt->{peak_abs};
+        # Picco recente (D14): finestra mobile di 15 minuti su memory.current,
+        # persistita su disco. Un valore piu' vecchio della finestra viene
+        # scartato: dopo un riavvio non si eredita un picco non piu' valido.
+        my $now = time();
+        # Il picco va misurato sulla STESSA metrica usata per used_pct.
+        # Con metric=current la page cache viene sottratta: usare
+        # memory.current grezzo registrava come "picco" la cache e
+        # impediva per sempre la riduzione (CT 1074: obs 240 MiB contro
+        # 83 MiB di uso netto).
+        my $used_net = PVE::RAMManager::used_bytes($stats, $params->{metric});
+        my $win_max = PVE::RAMManager::update_peak_window(
+            $self->{peak_win}, $vmid, $used_net, $now,
+        );
+        # Picco osservato persistente (V21): il massimo dell'uso netto
+        # visto dal controller. A differenza di memory.peak del kernel non
+        # include fasi precedenti al deploy ne' limiti diversi, quindi e'
+        # utilizzabile come riferimento di fabbisogno.
+        my $obs_peak = PVE::RAMManager::update_observed_peak(
+            $self->{peak_win}, $vmid, $used_net, $now,
+        );
+        $self->{peak_dirty} = 1;
+        $params_dec->{recent_peak} = $win_max;
+        $params_dec->{observed_peak} = $obs_peak;
+        $params_dec->{recent_peak_valid} = $win_max > 0 ? 1 : 0;
+        # Baseline OOM persistente (D01): il confronto non avviene piu' con
+        # un valore in memoria che si azzera al riavvio, ma con la baseline
+        # su disco che sopravvive al riavvio del servizio. Un OOM avvenuto
+        # mentre il servizio era fermo viene cosi' rilevato al primo ciclo.
+        my $oom = PVE::RAMManager::evaluate_oom_state(
+            $stats, $self->{oom_baseline}, $vmid,
+        );
+        if ($oom->{new_entry}) {
+            $self->{oom_baseline}->{containers}->{$vmid} = $oom->{new_entry};
+            $self->{oom_dirty} = 1;
         }
-        # Baseline OOM: memorizzata al primo campione utile e usata per
-        # distinguere un OOM storico da uno NUOVO (memory.events e'
-        # cumulativo). Un nuovo evento sospende le riduzioni del container.
-        if (defined($stats->{oom_kill})) {
-            $s_rt->{oom_baseline} = $stats->{oom_kill}
-                if !defined($s_rt->{oom_baseline});
-            $params_dec->{oom_baseline} = $s_rt->{oom_baseline};
-        }
-        # Baseline pressione: stesso meccanismo, su memory.events "max".
-        if (defined($stats->{pressure_max})) {
-            $s_rt->{pressure_baseline} = $stats->{pressure_max}
-                if !defined($s_rt->{pressure_baseline});
-            $params_dec->{pressure_baseline} = $s_rt->{pressure_baseline};
-        }
+        $params_dec->{oom_state} = $oom->{state};
+        $params_dec->{oom_delta} = $oom->{delta_oom};
+        # Un OOM nuovo o non verificabile sospende le riduzioni; uno storico
+        # no (la baseline lo assorbe). 'rigenerato' non e' un nuovo evento.
+        my $oom_block = ($oom->{state} eq 'nuovo'
+                          || $oom->{state} eq 'non_verificabile') ? 1 : 0;
+        $params_dec->{oom_block} = $oom_block;
+        $params_dec->{oom_baseline} = $oom->{new_entry}
+            ? $oom->{new_entry}->{oom_kill} : undef;
+        $params_dec->{oom_reason} = $oom->{reason};
+        $params_dec->{pressure_baseline} =
+            $oom->{new_entry} ? $oom->{new_entry}->{pressure_max} : undef;
         my $decision = PVE::RAMManager::decide(
             $stats, $params_dec, $host->{available}, $params->{metric},
         );
+        # Lo stato OOM fa parte della decisione esposta all'API/WebGUI.
+        $decision->{oom_state} = $oom->{state};
+        $decision->{oom_reason} = $oom->{reason};
+        $decision->{oom_delta} = $oom->{delta_oom};
 
         $self->record_sample($vmid, $decision);
 
         if ($decision->{action} eq 'none' || $decision->{action} eq 'skip') {
-            $self->set_state($vmid, $decision->{action} eq 'none'
-                ? 'regular' : 'waiting', $decision->{reason}, $decision);
+            # Lo stato e' quello esplicito prodotto da decide() (D06): un
+            # blocco da OOM o da floor NON e' 'regular'. 'action=none' non
+            # significa "tutto bene", significa "nessuna variazione", che
+            # puo' dipendere da una protezione attiva.
+            my $st = $decision->{state};
+            $st = 'waiting' if !defined($st) || $st eq '';
+            $self->set_state($vmid, $st, $decision->{reason}, $decision);
             next;
         }
 
@@ -390,6 +423,27 @@ sub run {
     $self->{runtime} = {};
     PVE::RAMManager::reset_runtime();
 
+    # Baseline OOM persistente (D01): caricata dal disco PRIMA del primo
+    # ciclo. Se il file e' assente/corrotto/incompatibile non viene
+    # sovrascritto silenziosamente: lo stato e' dichiarato e le nuove
+    # entry vengono ricostruite, mantenendo traccia dell'anomalia.
+    $self->{oom_baseline} = PVE::RAMManager::load_oom_baseline();
+    $self->{oom_dirty} = 0;
+    # Firma del file (dev:inode:mtime): serve a riconoscere le modifiche
+    # esterne, cioe' l'azzeramento fatto dalla WebGUI (POST /oom/reset).
+    my @oom_st = stat(PVE::RAMManager::_oom_file());
+    $self->{oom_sig} = @oom_st ? "$oom_st[0]:$oom_st[1]:$oom_st[9]" : 'missing';
+    if ($self->{oom_baseline}->{status} ne 'ok') {
+        syslog('warning',
+            'baseline OOM %s: %s', $self->{oom_baseline}->{status},
+            $self->{oom_baseline}->{error} // 'ricostruzione');
+    }
+
+    # Picco recente persistito (D14): la finestra di 15 minuti sopravvive
+    # al riavvio, cosi' il controller non riparte da zero campioni.
+    $self->{peak_win} = PVE::RAMManager::load_peak_window();
+    $self->{peak_dirty} = 0;
+
     syslog('info', 'RAM Manager avviato');
     my $last_log = 0;
     my $last_rrd = 0;
@@ -402,6 +456,48 @@ sub run {
         } // 1;
 
         eval { $self->run_cycle() };
+
+        # Rilevamento di modifiche esterne alla baseline OOM.
+        #
+        # L'endpoint POST /oom/reset (pulsante "Azzera OOM" della WebGUI)
+        # riscrive il file su disco, ma il demone tiene la baseline in
+        # memoria e la risalverebbe al primo ciclo utile: l'azzeramento
+        # veniva annullato dopo pochi secondi. Qui si confronta mtime e
+        # inode del file con quelli dell'ultima lettura/scrittura: se il
+        # file e' cambiato per mano altrui, la copia in memoria viene
+        # scartata e ricaricata PRIMA del flush, cosi' i dati azzerati
+        # non vengono sovrascritti.
+        my @fstat = stat(PVE::RAMManager::_oom_file());
+        my $cur_sig = @fstat ? "$fstat[0]:$fstat[1]:$fstat[9]" : 'missing';
+        if (defined($self->{oom_sig}) && $self->{oom_sig} ne $cur_sig) {
+            # Il file e' cambiato dall'esterno: la memoria non e' piu'
+            # autorevole. Si scarta il dirty pendente e si rilegge.
+            $self->{oom_baseline} = PVE::RAMManager::load_oom_baseline();
+            $self->{oom_dirty} = 0;
+            $self->{oom_gen} = ($self->{oom_gen} // 0) + 1;
+            syslog('info', 'baseline OOM ricaricata (modifica esterna)');
+        }
+        $self->{oom_sig} = $cur_sig;
+
+        # Flush della baseline OOM: solo quando un valore e' cambiato, per
+        # non generare I/O a ogni ciclo. La scrittura e' atomica, quindi un
+        # crash qui non corrompe il file precedente (D01).
+        if ($self->{oom_dirty}) {
+            my $ok = eval { PVE::RAMManager::save_oom_baseline($self->{oom_baseline}) };
+            if ($ok) {
+                $self->{oom_dirty} = 0;
+                # Firma aggiornata dopo la scrittura, altrimenti il ciclo
+                # successivo vedrebbe il proprio file come "esterno".
+                my @s2 = stat(PVE::RAMManager::_oom_file());
+                $self->{oom_sig} = @s2 ? "$s2[0]:$s2[1]:$s2[9]" : 'missing';
+            } else {
+                syslog('err', 'salvataggio baseline OOM fallito: %s', $@ // 'errore I/O');
+            }
+        }
+        if ($self->{peak_dirty}) {
+            my $ok = eval { PVE::RAMManager::save_peak_window($self->{peak_win}) };
+            $self->{peak_dirty} = 0 if $ok;
+        }
 
         # Campione per i grafici nativi (proxmoxRRDChart) ogni 30 secondi:
         # aggregato, non un evento. Formato compatibile con quello PVE.

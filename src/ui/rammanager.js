@@ -54,15 +54,42 @@ Ext.define('PVE.rammanager.Utils', {
     stateMeta: function(v) {
         var map = {
             regular: { t: gettext('Regolare'), c: 'pmx-ok' },
+            increase: { t: gettext('Aumento'), c: 'warning' },
+            decrease: { t: gettext('Riduzione'), c: 'info-blue' },
             evaluating: { t: gettext('Valutazione'), c: 'warning' },
             waiting: { t: gettext('In attesa'), c: 'warning' },
+            transition: { t: gettext('Transizione'), c: 'warning' },
             pending: { t: gettext('In approvazione'), c: 'warning' },
             'dry-run': { t: gettext('Simulazione'), c: 'warning' },
             stopped: { t: gettext('Fermo'), c: '' },
+            // Stati di protezione: NON sono "regolare". Il colore e' sempre
+            // diverso da pmx-ok, cosi' un blocco non puo' apparire verde.
+            protected_oom: { t: gettext('Protetto (OOM)'), c: 'warning' },
+            protected_policy: { t: gettext('Protetto (policy)'), c: 'warning' },
+            blocked_floor: { t: gettext('Bloccato (floor)'), c: 'warning' },
+            blocked_policy: { t: gettext('Bloccato (policy)'), c: 'warning' },
             mismatch: { t: gettext('Disallineato'), c: 'warning' },
             error: { t: gettext('Errore'), c: 'critical' },
+            // Dati non attendibili: mai mostrato come regolare.
+            unknown: { t: gettext('Non verificabile'), c: 'warning' },
         };
-        return map[v] || { t: v || gettext('In attesa'), c: '' };
+        return map[v] || { t: v || gettext('Non verificabile'), c: 'warning' };
+    },
+
+    // Uno stato e' un problema da segnalare in dashboard quando non
+    // rappresenta un funzionamento ordinario. Le protezioni e i blocchi
+    // SONO problemi: l'operatore deve vederli.
+    isProblem: function(v) {
+        return v === 'error' || v === 'mismatch' || v === 'unknown'
+            || v === 'protected_oom' || v === 'protected_policy'
+            || v === 'blocked_floor' || v === 'blocked_policy';
+    },
+
+    // Uno stato e' una protezione di sicurezza (non un errore tecnico ma
+    // una condizione che impedisce la regolazione).
+    isProtected: function(v) {
+        return v === 'protected_oom' || v === 'protected_policy'
+            || v === 'blocked_floor' || v === 'blocked_policy';
     },
 
     // La percentuale nelle griglie usa PVE.widget.ProgressBar tramite
@@ -599,8 +626,14 @@ Ext.define('PVE.rammanager.Panel', {
             rec.endEdit(true);
             rec.commit(true);
         });
-        store.resumeEvents();
+        store.resumeEvents(true);
         store.fireEvent('refresh', store);
+        // refresh esplicito della view: resumeEvents(true) rilancia gli
+        // eventi accumulati, ma se lo store era gia' popolato e i record
+        // sono stati aggiornati in place ExtJS puo' non ridisegnare da solo.
+        if (me.grid && me.grid.getView()) {
+            me.grid.getView().refresh();
+        }
 
         var managed = me.rows.filter(function(r) { return r.enabled; }).length;
         var monitor = me.rows.filter(function(r) {
@@ -611,7 +644,8 @@ Ext.define('PVE.rammanager.Panel', {
         }).length;
         var issues = me.rows.filter(function(r) {
             var s = (r.controller || {}).state;
-            return s === 'error' || s === 'mismatch';
+            // D07: anche protezioni e blocchi sono problemi da segnalare.
+            return PVE.rammanager.Utils.isProblem(s);
         }).length;
 
         var g = me.cfg.global || {};

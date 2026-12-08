@@ -12,6 +12,20 @@
  */
 Ext.ns('PVE.rammanager');
 
+// Etichetta della provenienza del fabbisogno (floor_source): spiega da
+// dove arriva il valore che determina il floor, cosi' un blocco non resta
+// un numero senza contesto.
+function floorSourceLabel(src) {
+    var map = {
+        current: gettext('da consumo corrente'),
+        observed_peak: gettext('da picco osservato'),
+        observed_peak_not_plausible: gettext('picco osservato scartato'),
+        kernel_peak_no_history: gettext('da picco kernel (storico)'),
+    };
+    var t = map[src];
+    return t ? ' \u00B7 ' + t : '';
+}
+
 // Palette semantica del tema PVE dark (verde #6fcf6f, warning #ffae0b,
 // critico #ce3c3c, neutro #bfbfbf): usata dai pallini di stato del
 // riepilogo, identica a quella del riepilogo istanze Redis.
@@ -72,9 +86,24 @@ Ext.define('PVE.rammanager.Orchestration', {
 
         me.store = Ext.create('Ext.data.Store', {
             fields: [
-                'vmid', 'name', 'node', 'group', 'priority', 'weight',
-                'mode', 'current_mib', 'used_mib', 'used_pct', 'used_pct_frac', 'action',
-                'target_mib', 'reason', 'funded', 'reclaimed',
+                // Tipi espliciti (D11): il sorting deve restare numerico anche
+                // se l'API restituisse stringhe. 'vmid' e i campi MiB sono
+                // interi; used_pct e la frazione sono numerici.
+                { name: 'vmid', type: 'int' },
+                'name', 'node', 'group', 'priority', 'weight', 'mode',
+                { name: 'current_mib', type: 'int' },
+                { name: 'used_mib', type: 'int' },
+                { name: 'used_pct', type: 'float' },
+                { name: 'used_pct_frac', type: 'float' },
+                'action', 'state', 'oom_state',
+                { name: 'target_mib', type: 'int' },
+                { name: 'floor_mib', type: 'int' },
+                { name: 'oom', type: 'int' },
+                { name: 'oom_kill', type: 'int' },
+                { name: 'delta_oom', type: 'int' },
+                { name: 'delta_oom_kill', type: 'int' },
+                'floor_source',
+                'reason', 'funded', 'reclaimed',
             ],
             proxy: { type: 'memory' },
             sorters: [{ property: 'vmid', direction: 'ASC' }],
@@ -254,36 +283,89 @@ Ext.define('PVE.rammanager.Orchestration', {
                 },
             },
             columns: [
-                { text: gettext('VMID'), dataIndex: 'vmid', filter: { type: 'number' }, width: 70 },
-                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, flex: 1,
+                { text: gettext('VMID'), dataIndex: 'vmid', filter: { type: 'number' }, width: 65 },
+                // flex + minWidth: con il solo flex ExtJS assegna lo spazio
+                // residuo, che qui era 40 px (tre colonne fisse da 1040 px
+                // in un contenitore da 755 px). minWidth assicura una
+                // larghezza leggibile; l'overflow produce la scrollbar.
+                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' },
+                  flex: 1, minWidth: 130,
                   renderer: Ext.htmlEncode },
-                { text: gettext('Gruppo'), dataIndex: 'group', filter: { type: 'string' }, width: 110,
+                { text: gettext('Gruppo'), dataIndex: 'group', filter: { type: 'string' }, width: 100,
                   renderer: function(v) {
                       return Ext.htmlEncode(v || '-');
                   } },
-                { text: gettext('Priorità'), dataIndex: 'priority', filter: { type: 'string' }, width: 100,
+                { text: gettext('Priorità'), dataIndex: 'priority', filter: { type: 'string' }, width: 90,
                   renderer: PVE.rammanager.Utils.priorityRenderer },
-                { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' }, width: 120,
+                { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' }, width: 105,
                   renderer: PVE.rammanager.Utils.modeRenderer },
                 { text: gettext('Assegnata'), dataIndex: 'current_mib',
-                  width: 110,
+                  width: 100,
                   renderer: PVE.rammanager.Utils.fmtMib },
-                { text: gettext('Usata'), dataIndex: 'used_mib', width: 100,
+                { text: gettext('Usata'), dataIndex: 'used_mib', width: 95,
                   renderer: PVE.rammanager.Utils.fmtMib },
-                { text: gettext('%'), dataIndex: 'used_pct_frac', width: 150,
+                // OOM: numero di terminazioni reali e delta rispetto alla
+                // baseline. Il delta in rosso segnala OOM recenti; il solo
+                // cumulativo (grande su container vecchi) non e' indicativo.
+                { text: gettext('OOM'), dataIndex: 'oom_kill', width: 90,
+                  align: 'right',
+                  renderer: function(v, meta, rec) {
+                      if (v === null || v === undefined) { return '-'; }
+                      var out = Ext.htmlEncode(String(v));
+                      var d = rec.get('delta_oom_kill');
+                      if (d > 0) {
+                          out += ' <span style="color:#c00;font-weight:bold">' +
+                              '(+' + d + ')</span>';
+                      }
+                      return out;
+                  } },
+                // sortable:true con sortType numerico: la colonna usa una
+                // widgetcolumn (progress bar) che di default NON e'
+                // ordinabile, quindi il click sull'intestazione non faceva
+                // nulla. L'ordinamento avviene sul campo numerico
+                // used_pct_frac, non sul testo visualizzato.
+                { text: gettext('%'), dataIndex: 'used_pct_frac', width: 130,
                   tdCls: 'x-progressbar-default-cell',
                   xtype: 'widgetcolumn',
+                  sortable: true,
+                  sortType: 'asFloat',
                   widget: {
                       xtype: 'pveProgressBar',
                       warningThreshold: 0.8,
                       criticalThreshold: 0.9,
                   } },
-                { text: gettext('Azione'), dataIndex: 'action', width: 120,
+                { text: gettext('Azione'), dataIndex: 'action', width: 110,
                   renderer: PVE.rammanager.Utils.actionRenderer },
+                { text: gettext('Stato'), dataIndex: 'state', width: 150,
+                  renderer: function(v, meta, rec) {
+                      var U = PVE.rammanager.Utils;
+                      var m = U.stateMeta(v);
+                      var out = '<span class="' + m.c + '">' + m.t + '</span>';
+                      // Per i blocchi da floor mostra i numeri che lo
+                      // determinano: senza di essi il motivo resta astratto.
+                      if (v === 'blocked_floor' && rec.data.floor_mib) {
+                          out += '<br/><span style="font-size:11px">' +
+                              gettext('floor') + ' ' + rec.data.floor_mib +
+                              ' MiB' +
+                              (rec.data.current_mib
+                                  ? ' > ' + rec.data.current_mib + ' MiB'
+                                  : '') +
+                              floorSourceLabel(rec.data.floor_source) +
+                              '</span>';
+                      }
+                      return out;
+                  } },
                 { text: gettext('Obiettivo'), dataIndex: 'target_mib',
-                  width: 110,
-                  renderer: PVE.rammanager.Utils.fmtMib },
+                  width: 100,
+                  renderer: function(v, meta, rec) {
+                      // Con una proposta mostra la nuova dimensione; senza
+                      // proposta il target coincide col limite corrente e la
+                      // colonna "Stato" spiega il perche' (D12).
+                      if (!v) { return '-'; }
+                      return PVE.rammanager.Utils.fmtMib(v);
+                  } },
                 { text: gettext('Motivo'), dataIndex: 'reason', flex: 2,
+                  minWidth: 180,
                   renderer: Ext.htmlEncode },
             ],
             tbar: [
@@ -291,6 +373,20 @@ Ext.define('PVE.rammanager.Orchestration', {
                     text: gettext('Aggiorna'),
                     iconCls: 'fa fa-refresh',
                     handler: function() { me.reload(); },
+                },
+                {
+                    // Azzera la baseline OOM: il contatore riparte da zero
+                    // al prossimo ciclo. Gli OOM gia' avvenuti restano nel
+                    // cgroup (il kernel non permette di azzerarli), ma non
+                    // vengono piu' conteggiati come delta.
+                    text: gettext('Azzera OOM'),
+                    iconCls: 'fa fa-eraser',
+                    itemId: 'resetOomBtn',
+                    tooltip: gettext('Azzera il contatore OOM di tutti i '
+                        + 'container gestiti. Gli OOM passati restano '
+                        + 'registrati dal kernel ma non vengono piu\' '
+                        + 'mostrati come delta.'),
+                    handler: function() { me.resetOom(); },
                 },
                 '-',
                 {
@@ -575,6 +671,45 @@ Ext.define('PVE.rammanager.Orchestration', {
             }
         );
     },
+    resetOom: function() {
+        var me = this;
+        Ext.Msg.show({
+            title: gettext('Conferma'),
+            msg: gettext('Azzerare il contatore OOM di tutti i container? '
+                + "Gli OOM gia' avvenuti non verranno piu' conteggiati "
+                + 'come delta.'),
+            icon: Ext.Msg.QUESTION,
+            // Bottoni espliciti tradotti: Ext.Msg.confirm usa le etichette
+            // inglesi "Yes"/"No" perche' la localizzazione dei pulsanti
+            // standard dipende da Ext.MessageBox.OKYESNO, non sempre
+            // sovrascritto da PVE.
+            buttons: Ext.Msg.YESNO,
+            buttonText: { yes: gettext('Si'), no: gettext('No') },
+            fn: function(btn) {
+                if (btn !== 'yes') {
+                    return;
+                }
+                PVE.rammanager.API.post('/oom/reset', {}).then(function(res) {
+                    if (me.destroyed) { return; }
+                    var n = (res && res.removed) || 0;
+                    Ext.Msg.show({
+                        title: gettext('OOM azzerato'),
+                        msg: Ext.String.format(
+                            gettext('Baseline rimossa per {0} container. '
+                                + 'I contatori ripartono da zero al '
+                                + 'prossimo ciclo.'), n),
+                        icon: Ext.Msg.INFO,
+                        buttons: Ext.Msg.OK,
+                    });
+                    me.reload();
+                }).catch(function(err) {
+                    if (me.destroyed) { return; }
+                    Ext.Msg.alert(gettext('Errore'),
+                        Ext.String.htmlEncode(err.message));
+                });
+            },
+        });
+    },
 });
 
 /*
@@ -611,7 +746,8 @@ Ext.define('PVE.rammanager.Groups', {
             columns: [
                 { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, width: 160,
                   renderer: Ext.htmlEncode },
-                { text: gettext('Etichetta'), dataIndex: 'label', filter: { type: 'string' }, flex: 1,
+                { text: gettext('Etichetta'), dataIndex: 'label', filter: { type: 'string' },
+                  flex: 1, minWidth: 120,
                   renderer: Ext.htmlEncode },
                 { text: gettext('Container'), dataIndex: 'containers',
                   width: 100 },
@@ -901,6 +1037,7 @@ Ext.define('PVE.rammanager.Policies', {
                 { text: gettext('Nome'), dataIndex: 'name', width: 130,
                   renderer: Ext.htmlEncode },
                 { text: gettext('Parametri'), dataIndex: 'values', flex: 1,
+                  minWidth: 150,
                   renderer: function(v) {
                       if (!v) {
                           return '-';
@@ -930,7 +1067,8 @@ Ext.define('PVE.rammanager.Policies', {
                   renderer: Ext.htmlEncode },
                 { text: gettext('Nome'), dataIndex: 'name', width: 130,
                   renderer: Ext.htmlEncode },
-                { text: gettext('Peso'), dataIndex: 'weight', flex: 1 },
+                { text: gettext('Peso'), dataIndex: 'weight', flex: 1,
+                  minWidth: 100 },
             ],
         });
 
@@ -1144,7 +1282,8 @@ Ext.define('PVE.rammanager.Activity', {
             plugins: 'gridfilters',
             columns: [
                 { text: gettext('VMID'), dataIndex: 'vmid', filter: { type: 'number' }, width: 70 },
-                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, flex: 1,
+                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' },
+                  flex: 1, minWidth: 130,
                   renderer: Ext.htmlEncode },
                 { text: gettext('Azione'), dataIndex: 'action', filter: { type: 'string' }, width: 110,
                   renderer: PVE.rammanager.Utils.actionRenderer },
@@ -1155,6 +1294,7 @@ Ext.define('PVE.rammanager.Activity', {
                 { text: gettext('Priorità'), dataIndex: 'priority', width: 100,
                   renderer: PVE.rammanager.Utils.priorityRenderer },
                 { text: gettext('Motivo'), dataIndex: 'reason', flex: 2,
+                  minWidth: 160,
                   renderer: Ext.htmlEncode },
             ],
             tbar: [

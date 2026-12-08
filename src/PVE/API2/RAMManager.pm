@@ -311,6 +311,10 @@ __PACKAGE__->register_method({
         my $ids = PVE::RAMManager::guest_list();
 
         my $res = [];
+        # Baseline OOM caricata UNA volta: serve per i delta per-container
+        # e rileggerla a ogni iterazione su 190 container sarebbe 190 letture
+        # dello stesso file JSON.
+        my $oom_baseline = PVE::RAMManager::load_oom_baseline();
         foreach my $vmid (sort { $a <=> $b } keys %$ids) {
             my $ct = $ids->{$vmid};
             next if ($ct->{type} // '') ne 'lxc';
@@ -361,7 +365,8 @@ __PACKAGE__->register_method({
                     my $cur_bytes = $stats->{max} eq 'max' ? 0 : $stats->{max};
                     $entry->{max_mib} = $cur_bytes ? int($cur_bytes / 1048576) : 0;
                     $entry->{used} = $used + 0;
-                    $entry->{used_mib} = int($used / 1048576);
+                    # Arrotondamento uniforme con /plan (D13).
+                    $entry->{used_mib} = int($used / 1048576 + 0.5);
                     $entry->{used_pct} = $cur_bytes
                         ? sprintf('%.2f', $used * 100 / $cur_bytes) + 0
                         : 0;
@@ -370,9 +375,41 @@ __PACKAGE__->register_method({
                             / 1048576
                     );
                     $entry->{memfile_mib} = int(($stats->{file} // 0) / 1048576);
+                    # D10: la percentuale NON e' memory.current/limite ma
+                    # (current - page cache)/limite. Chi legge deve poterlo
+                    # sapere: la metrica e' dichiarata nel payload e i valori
+                    # grezzi sono esposti per il confronto.
+                    $entry->{metric} = $params->{metric};
+                    $entry->{metric_label} = $params->{metric} eq 'anon'
+                        ? 'anonima' : 'current meno page cache';
+                    $entry->{memcurrent_mib} = int(($stats->{used} // 0) / 1048576 + 0.5);
+                    $entry->{anon_mib} = int(($stats->{anon} // 0) / 1048576 + 0.5);
+                    $entry->{cache_mib} = int(($stats->{file} // 0) / 1048576 + 0.5);
+
+                    # Contatore OOM. Due valori distinti, perche' misurano
+                    # cose diverse:
+                    #   oom_kill = processi effettivamente terminati
+                    #   oom      = eventi OOM complessivi del cgroup
+                    # Sono CUMULATIVI dall'avvio del cgroup, quindi servono
+                    # i delta rispetto alla baseline per sapere quanti ne
+                    # sono avvenuti "di recente". delta_oom e' il dato che
+                    # interessa all'operatore: se cresce, il container ha
+                    # subito un OOM dall'ultima verifica.
+                    my $ev = $stats->{events} // {};
+                    $entry->{oom} = defined($ev->{oom}) ? $ev->{oom} + 0 : undef;
+                    $entry->{oom_kill} = defined($ev->{oom_kill}) ? $ev->{oom_kill} + 0 : undef;
+                    my $oom_state = PVE::RAMManager::evaluate_oom_state(
+                        $stats, $oom_baseline, $vmid);
+                    $entry->{oom_state} = $oom_state->{state};
+                    $entry->{delta_oom} = defined($oom_state->{delta_oom})
+                        ? $oom_state->{delta_oom} + 0 : undef;
+                    $entry->{delta_oom_kill} = defined($oom_state->{delta_oom_kill})
+                        ? $oom_state->{delta_oom_kill} + 0 : undef;
                 } else {
                     $entry->{max_mib} = 0;
                     $entry->{used} = 0;
+                    $entry->{metric} = $params->{metric};
+                    $entry->{metric_label} = 'non disponibile';
                 }
             } else {
                 my $conf = eval { PVE::LXC::Config->load_config($vmid) } // {};
@@ -536,6 +573,53 @@ __PACKAGE__->register_method({
 });
 
 # ---------------------------------------------------------------------------
+# Azzeramento del contatore OOM
+# ---------------------------------------------------------------------------
+__PACKAGE__->register_method({
+    name => 'reset_oom',
+    path => 'oom/reset',
+    method => 'POST',
+    description => "Azzera la baseline OOM. Con 'vmid' azzera il solo "
+        . "container indicato, senza 'vmid' azzera tutti. Il contatore "
+        . "riparte da zero al prossimo ciclo del controller: gli OOM "
+        . "gia' avvenuti non vengono piu' conteggiati come delta.",
+    protected => 1,
+    permissions => {
+        check => ['perm', '/', ['Sys.Audit']],
+    },
+    parameters => {
+        additionalProperties => 0,
+        properties => {
+            vmid => { %$vmid_schema, optional => 1 },
+        },
+    },
+    returns => {
+        type => 'object',
+        properties => {
+            removed => { type => 'integer' },
+        },
+    },
+    code => sub {
+        my ($param) = @_;
+
+        my $removed = PVE::RAMManager::reset_oom_baseline($param->{vmid});
+        if (!defined $removed || $removed < 0) {
+            die "azzeramento della baseline OOM non riuscito\n";
+        }
+
+        PVE::RAMManager::history_add({
+            actor => eval { PVE::RPCEnvironment::get()->get_user() } // 'root@pam',
+            vmid => $param->{vmid} // 0,
+            mode => 'reset_oom',
+            action => 'reset_oom',
+            result => 'ok',
+        });
+
+        return { removed => $removed + 0 };
+    },
+});
+
+# ---------------------------------------------------------------------------
 # Applicazione manuale dei parametri ai container selezionati
 # ---------------------------------------------------------------------------
 __PACKAGE__->register_method({
@@ -681,12 +765,26 @@ __PACKAGE__->register_method({
                 $stats, $params, $host->{available}, $params->{metric},
             );
             push @$res, {
-                vmid => $vmid,
+                # vmid numerico: lo stesso tipo di /status (D11).
+                vmid => $vmid + 0,
                 action => $d->{action},
+                state => $d->{state} // 'unknown',
                 reason => $d->{reason},
                 current_mib => $d->{current} ? int($d->{current} / 1048576) : 0,
+                # target: se c'e' una proposta e' la nuova dimensione; se non
+                # c'e' variazione il target e' il limite corrente, non null
+                # (D12). La UI mostra sempre un valore e lo stato spiega il
+                # perche' non si muove nulla.
+                target_mib => (($d->{action} // '') eq 'increase'
+                               || ($d->{action} // '') eq 'decrease')
+                    ? ($d->{new_mib} // 0)
+                    : ($d->{current} ? int($d->{current} / 1048576) : 0),
                 new_mib => $d->{new_mib} // 0,
+                used_mib => int(PVE::RAMManager::used_bytes($stats, $params->{metric})
+                                / 1048576 + 0.5),
+                # Precisione coerente con /status: due decimali (D13).
                 used_pct => sprintf('%.2f', $d->{used_pct} // 0) + 0,
+                floor_mib => $d->{floor} ? int($d->{floor} / 1048576 + 0.5) : undef,
             };
         }
 
@@ -953,6 +1051,10 @@ my $build_plan_rows = sub {
 
     my $ids = PVE::RAMManager::guest_list();
     my $rows = [];
+    # Baseline OOM e picco recente persistiti: condivisi da tutte le righe
+    # del piano, letti una sola volta per non ripetere I/O.
+    my $baseline = PVE::RAMManager::load_oom_baseline();
+    my $peak_win = PVE::RAMManager::load_peak_window();
 
     foreach my $vmid (sort { $a <=> $b } keys %$ids) {
         my $ct = $ids->{$vmid};
@@ -966,6 +1068,33 @@ my $build_plan_rows = sub {
 
         my $stats = eval { PVE::RAMManager::read_memory_stats($vmid) };
         next if !$stats;
+
+        # Stato OOM rispetto alla baseline persistita: la pagina di piano
+        # deve classificare i container come la pagina di stato (D06).
+        # Senza questo, un container protetto apparirebbe come un normale
+        # 'nessuna azione'.
+        my $oom = PVE::RAMManager::evaluate_oom_state(
+            $stats, $baseline, $vmid,
+        );
+        $params->{oom_state} = $oom->{state};
+        $params->{oom_block} = ($oom->{state} eq 'nuovo'
+                                 || $oom->{state} eq 'non_verificabile') ? 1 : 0;
+        # Delta OOM rispetto alla baseline: alimentano la colonna "OOM"
+        # della pagina Orchestration. Il cumulativo da solo non dice nulla
+        # sull'attualita' del problema.
+        $params->{delta_oom} = $oom->{delta_oom}
+            if defined $oom->{delta_oom};
+        $params->{delta_oom_kill} = $oom->{delta_oom_kill}
+            if defined $oom->{delta_oom_kill};
+
+        # Picco recente persistito: se disponibile, entra nel fabbisogno.
+        my $rp = PVE::RAMManager::peak_window_max($peak_win, $vmid);
+        $params->{recent_peak} = $rp if $rp > 0;
+        # Picco osservato dal controller (V21): riferimento di fabbisogno
+        # con origine temporale nota, usato al posto del cumulativo del
+        # kernel quando esiste.
+        my $op = PVE::RAMManager::observed_peak_max($peak_win, $vmid);
+        $params->{observed_peak} = $op if $op > 0;
 
         my $lxc_conf = eval { PVE::LXC::Config->load_config($vmid) } // {};
         push @$rows, {

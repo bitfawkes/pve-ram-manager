@@ -43,10 +43,30 @@ Ext.define('PVE.rammanager.Dashboard', {
 
         // --- Store della griglia ---
         me.gridStore = Ext.create('Ext.data.Store', {
+            // Tipi espliciti: con campi 'auto' ExtJS ordina le stringhe in
+            // modo alfabetico, quindi "9.5" finiva dopo "84.9" e le colonne
+            // numeriche (VMID, RAM, %, Target, Tolleranza) non ordinavano
+            // correttamente al click.
             fields: [
-                'vmid', 'name', 'node', 'status', 'mode', 'enabled',
-                'max_mib', 'used_mib', 'used_pct', 'target_pct',
-                'tolerance_pct', 'state',
+                { name: 'vmid', type: 'int' },
+                'name', 'node', 'status', 'mode', 'enabled',
+                { name: 'max_mib', type: 'int' },
+                { name: 'used_mib', type: 'int' },
+                { name: 'used_pct', type: 'float' },
+                { name: 'target_pct', type: 'float' },
+                { name: 'tolerance_pct', type: 'float' },
+                // Contatori OOM: cumulativi dal cgroup, con il delta
+                // rispetto alla baseline (l'unico dato che dice se gli OOM
+                // sono recenti).
+                { name: 'oom', type: 'int' },
+                { name: 'oom_kill', type: 'int' },
+                { name: 'delta_oom', type: 'int' },
+                { name: 'delta_oom_kill', type: 'int' },
+                'state',
+                // Necessario perche' ExtJS conservi l'oggetto annidato
+                // costruito in renderData: i campi non dichiarati vengono
+                // scartati e controller.reason sarebbe sempre undefined.
+                { name: 'controller', type: 'auto' },
             ],
             proxy: { type: 'memory' },
             sorters: [{ property: 'vmid', direction: 'ASC' }],
@@ -205,7 +225,7 @@ Ext.define('PVE.rammanager.Dashboard', {
             store: me.gridStore,
             plugins: 'gridfilters',
             columns: [
-                { text: gettext('Stato'), dataIndex: 'status', filter: { type: 'string' }, width: 100,
+                { text: gettext('Stato'), dataIndex: 'status', filter: { type: 'string' }, width: 90,
                   renderer: function(v) {
                       var run = v === 'running';
                       return '<i class="fa fa-fw ' +
@@ -213,51 +233,86 @@ Ext.define('PVE.rammanager.Dashboard', {
                           '"></i> ' + Ext.htmlEncode(run
                               ? gettext('attivo') : gettext('fermo'));
                   } },
-                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, width: 170,
+                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, width: 150,
                   renderer: function(v, meta, rec) {
                       return '<i class="fa fa-cube"></i> ' +
                           Ext.htmlEncode(v || ('CT ' + rec.get('vmid')));
                   } },
-                { text: gettext('VMID'), dataIndex: 'vmid', filter: { type: 'number' }, width: 70 },
+                { text: gettext('VMID'), dataIndex: 'vmid', filter: { type: 'number' }, width: 65 },
                 { text: gettext('RAM assegnata'), dataIndex: 'max_mib',
-                  width: 125,
+                  width: 115,
                   renderer: function(v) {
                       return PVE.rammanager.Utils.fmtMib(v);
                   } },
                 { text: gettext('RAM utilizzata'), dataIndex: 'used_mib',
-                  width: 125,
+                  width: 115,
                   renderer: function(v, meta, rec) {
                       if (!rec.data.max_mib) { return '-'; }
                       return PVE.rammanager.Utils.fmtBytes((v || 0) * 1048576);
                   } },
-                { text: gettext('Utilizzo'), dataIndex: 'used_pct', width: 85,
+                { text: gettext('Utilizzo'), dataIndex: 'used_pct', width: 80,
                   renderer: function(v) {
                       return (v === null || v === undefined) ? '-' : v + ' %';
                   } },
-                { text: gettext('Target'), dataIndex: 'target_pct', width: 75,
+                { text: gettext('Target'), dataIndex: 'target_pct', width: 70,
                   renderer: function(v) { return v + ' %'; } },
                 { text: gettext('Tolleranza'), dataIndex: 'tolerance_pct',
-                  // 145px: il renderer produce "±3 % [87.0–93.0]" (17
+                  // 130px: il renderer produce "±3 % [87.0–93.0]" (17
                   // caratteri); con 95px veniva troncato con i puntini.
-                  width: 145,
+                  width: 130,
                   renderer: function(v, meta, rec) {
                       return PVE.rammanager.Utils.fmtTolerance(
                           v, rec.data.target_pct);
                   } },
-                { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' }, width: 110,
+                { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' }, width: 100,
                   renderer: function(v, meta, rec) {
                       if (!rec.data.enabled) {
                           return gettext('non gestito');
                       }
                       return PVE.rammanager.Utils.modeRenderer(v);
                   } },
+                // Colonna OOM: mostra il numero di terminazioni reali
+                // (`oom_kill`, non gli eventi `oom` che includono i casi
+                // senza kill) e, se presente, il delta rispetto alla
+                // baseline, cioe' quanti OOM sono avvenuti dall'ultima
+                // verifica. Il delta e' evidenziato in rosso perche' e' il
+                // solo segnale che indica un problema ATTUALE: il valore
+                // cumulativo puo' essere grande ma interamente storico.
+                { text: gettext('OOM'), dataIndex: 'oom_kill', width: 95,
+                  align: 'right',
+                  renderer: function(v, meta, rec) {
+                      if (!rec.data.enabled) { return '-'; }
+                      if (v === null || v === undefined) { return '-'; }
+                      var out = Ext.htmlEncode(String(v));
+                      var d = rec.get('delta_oom_kill');
+                      if (d > 0) {
+                          out += ' <span style="color:#c00;font-weight:bold">' +
+                              '(+' + d + ')</span>';
+                      }
+                      return out;
+                  } },
+                // flex + minWidth: con solo flex:1 ExtJS assegna lo spazio
+                // residuo, che in una pagina stretta puo' essere 1 px (la
+                // colonna risultava larga 1 pixel e il testo invisibile).
+                // minWidth garantisce una larghezza utile e la scrollbar
+                // orizzontale copre il caso in cui non ci sia spazio.
                 { text: gettext('Monitoraggio'), dataIndex: 'state', flex: 1,
+                  minWidth: 200,
                   renderer: function(v, meta, rec) {
                       if (!rec.data.enabled) {
                           return '-';
                       }
-                      var m = PVE.rammanager.Utils.stateMeta(v);
-                      return '<span class="' + m.c + '">' + m.t + '</span>';
+                      var U = PVE.rammanager.Utils;
+                      var m = U.stateMeta(v);
+                      var out = '<span class="' + m.c + '">' + m.t + '</span>';
+                      // D08: la motivazione (perche' e' protetto/bloccato)
+                      // e' mostrata sotto lo stato, come fa PVE per i task.
+                      var reason = (rec.data.controller || {}).reason;
+                      if (U.isProblem(v) && reason) {
+                          out += '<br/><span style="font-size:11px">' +
+                              Ext.String.htmlEncode(reason) + '</span>';
+                      }
+                      return out;
                   } },
             ],
             tbar: [
@@ -291,6 +346,16 @@ Ext.define('PVE.rammanager.Dashboard', {
                     text: gettext('Aggiorna'),
                     iconCls: 'fa fa-refresh',
                     handler: function() { me.load(); },
+                },
+                {
+                    // Azzera la baseline OOM: il contatore riparte da zero
+                    // al prossimo ciclo del controller.
+                    text: gettext('Azzera OOM'),
+                    iconCls: 'fa fa-eraser',
+                    itemId: 'resetOomBtn',
+                    tooltip: gettext('Azzera il contatore OOM di tutti i '
+                        + 'container gestiti.'),
+                    handler: function() { me.resetOom(); },
                 },
             ],
         });
@@ -401,7 +466,50 @@ Ext.define('PVE.rammanager.Dashboard', {
         var want = Math.max(250, bodyH - 10 - topH);
         if (Math.abs((me.grid.getHeight() || 0) - want) > 2) {
             me.grid.setHeight(want);
+            // setHeight su una griglia gia' renderizzata non ridisegna
+            // sempre la view: se il cambio avviene mentre i dati arrivano,
+            // le righe possono restare non renderizzate finche' un click
+            // sull'intestazione non forza un refresh. Si forza qui.
+            if (me.grid.getView() && me.grid.getView().getNodes) {
+                me.grid.getView().refresh();
+            }
         }
+    },
+
+    resetOom: function() {
+        var me = this;
+        Ext.Msg.show({
+            title: gettext('Conferma'),
+            msg: gettext('Azzerare il contatore OOM di tutti i container? '
+                + "Gli OOM gia' avvenuti non verranno piu' conteggiati "
+                + 'come delta.'),
+            icon: Ext.Msg.QUESTION,
+            buttons: Ext.Msg.YESNO,
+            buttonText: { yes: gettext('Si'), no: gettext('No') },
+            fn: function(btn) {
+                if (btn !== 'yes') {
+                    return;
+                }
+                PVE.rammanager.API.post('/oom/reset', {}).then(function(res) {
+                    if (me.destroyed) { return; }
+                    var n = (res && res.removed) || 0;
+                    Ext.Msg.show({
+                        title: gettext('OOM azzerato'),
+                        msg: Ext.String.format(
+                            gettext('Baseline rimossa per {0} container. '
+                                + 'I contatori ripartono da zero al '
+                                + 'prossimo ciclo.'), n),
+                        icon: Ext.Msg.INFO,
+                        buttons: Ext.Msg.OK,
+                    });
+                    me.load();
+                }).catch(function(err) {
+                    if (me.destroyed) { return; }
+                    Ext.Msg.alert(gettext('Errore'),
+                        Ext.String.htmlEncode(err.message));
+                });
+            },
+        });
     },
 
     load: function() {
@@ -436,7 +544,10 @@ Ext.define('PVE.rammanager.Dashboard', {
         }).length;
         var issues = rows.filter(function(r) {
             var s = (r.controller || {}).state;
-            return s === 'error' || s === 'mismatch';
+            // D07: un container protetto o bloccato NON e' regolare e deve
+            // contare come problema. Solo gli stati di funzionamento ordinario
+            // (regular/increase/decrease/waiting/stopped) sono esclusi.
+            return PVE.rammanager.Utils.isProblem(s);
         }).length;
 
         // --- Stato orchestratore ---
@@ -524,7 +635,21 @@ Ext.define('PVE.rammanager.Dashboard', {
                 used_pct: r.used_pct,
                 target_pct: r.target_pct,
                 tolerance_pct: r.tolerance_pct,
+                oom: r.oom,
+                oom_kill: r.oom_kill,
+                delta_oom: r.delta_oom,
+                delta_oom_kill: r.delta_oom_kill,
                 state: c.state,
+                // Il renderer della colonna "Monitoraggio" legge
+                // controller.reason per mostrare il perche' di uno stato
+                // protetto/bloccato. Senza questo campo (assente dai
+                // 'fields' dello store) il motivo non veniva mai mostrato.
+                controller: {
+                    state: c.state,
+                    reason: c.reason,
+                    floor_mib: c.floor_mib,
+                    floor_source: c.floor_source,
+                },
             };
         });
 
@@ -556,6 +681,39 @@ Ext.define('PVE.rammanager.Dashboard', {
                 rec.commit(true);
             }
         });
-        store.resumeEvents();
+        // Il secondo argomento (true) e' obbligatorio: senza di esso
+        // resumeEvents() scarta gli eventi accumulati invece di rilasciarli,
+        // quindi la view non riceve mai 'datachanged'/'refresh' e la griglia
+        // resta VUOTA finche' un click sull'intestazione non forza un
+        // riordino. Era il motivo per cui l'elenco appariva solo dopo aver
+        // ordinato una colonna.
+        store.resumeEvents(true);
+        // refresh esplicito: se lo store era gia' popolato al primo
+        // caricamento e i record sono stati aggiornati in place, ExtJS non
+        // ridisegna la view da solo.
+        me.refreshGrid();
+    },
+
+    // Ridisegna la griglia in modo difensivo.
+    //
+    // Perche' piu' di un tentativo: al primo caricamento i dati possono
+    // arrivare PRIMA che il layout della card abbia assegnato l'altezza
+    // definitiva alla griglia. In quella finestra la view ha altezza 0 e
+    // non materializza alcuna riga. Un solo refresh immediato non basta
+    // in tutti i timing (dipende da quanto e' veloce la risposta API e da
+    // quante volte scatta afterlayout), quindi si ripete dopo il ciclo di
+    // layout. Non e' un polling: sono due tick e si fermano.
+    refreshGrid: function() {
+        var me = this;
+        var doRefresh = function() {
+            if (me.destroyed || !me.grid) { return; }
+            var view = me.grid.getView();
+            if (view && view.getNodes) {
+                view.refresh();
+            }
+        };
+        doRefresh();
+        Ext.defer(doRefresh, 50);
+        Ext.defer(doRefresh, 250);
     },
 });

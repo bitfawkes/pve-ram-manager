@@ -448,7 +448,20 @@ sub run {
     my $last_log = 0;
     my $last_rrd = 0;
 
-    while (1) {
+    # Uscita ordinata sullo stop.
+    #
+    # PVE::Daemon non ha worker per questo demone (max_workers non e'
+    # impostato), quindi start() invoca direttamente run() e l'uscita dal
+    # ciclo dipende SOLO da questo flag: il gestore di SIGTERM di Daemon.pm
+    # (riga 334) imposta $self->{terminate} = 1 ma non interrompe run().
+    # Con un `while (1)` il processo restava vivo fino al SIGKILL inviato da
+    # Daemon.pm::stop() dopo stop_wait_time secondi: systemd registrava
+    # "code=killed, status=9/KILL" a ogni stop.
+    #
+    # Ogni iterazione completa il ciclo (lettura, decisione, flush della
+    # baseline OOM e della finestra dei picchi) prima di ricontrollare il
+    # flag: non si esce a meta' di un aggiornamento di stato.
+    while (!$self->{terminate}) {
         my $interval = eval {
             my $cfg = PVE::RAMManager::load_config();
             my $g = PVE::RAMManager::get_container_params($cfg, -1);
@@ -512,8 +525,32 @@ sub run {
             $last_log = time();
         }
 
-        sleep($interval > 0 ? $interval : 1);
+        # Attesa frazionata: con un singolo sleep($interval) un intervallo
+        # di polling lungo (configurabile da datacenter.cfg) ritarderebbe
+        # l'uscita oltre stop_wait_time (5 s), riportando il SIGKILL che
+        # questo ciclo evita. Qui il flag viene ricontrollato ogni secondo.
+        my $wait = $interval > 0 ? $interval : 1;
+        while ($wait > 0 && !$self->{terminate}) {
+            my $step = $wait > 1 ? 1 : $wait;
+            sleep($step);
+            $wait -= $step;
+        }
     }
+
+    # Flush finale: un eventuale stato marcato come modificato nell'ultimo
+    # ciclo viene scritto prima di uscire, cosi' uno stop non perde la
+    # baseline OOM ne' la finestra dei picchi. Le scritture sono atomiche e
+    # gli errori non impediscono l'uscita.
+    if ($self->{oom_dirty}) {
+        eval { PVE::RAMManager::save_oom_baseline($self->{oom_baseline}) };
+        syslog('err', 'flush finale baseline OOM fallito: %s', $@) if $@;
+    }
+    if ($self->{peak_dirty}) {
+        eval { PVE::RAMManager::save_peak_window($self->{peak_win}) };
+        syslog('err', 'flush finale finestra picchi fallito: %s', $@) if $@;
+    }
+
+    syslog('info', 'RAM Manager arrestato su richiesta');
 }
 
 # Campiona lo stato aggregato del nodo per i grafici storici.

@@ -11,6 +11,40 @@
 Ext.ns('PVE.rammanager');
 
 // ---------------------------------------------------------------------------
+// Leggibilita' del testo colorato nel tema chiaro
+// ---------------------------------------------------------------------------
+// Le classi native PVE `good` / `warning` / `critical` sono progettate per le
+// ICONE (verificato in ext6-pmx.css: .good{color:#21bf4b}, .warning{color:#fc0}).
+// Usate come colore del TESTO su sfondo bianco non raggiungono il rapporto di
+// contrasto WCAG AA 4.5:1: misurato nel browser sul tema chiaro reale,
+// #21bf4b su #fff da 2.44:1 e #fc0 su #fff da 1.51:1.
+//
+// Qui si corregge SOLO il testo dentro le griglie del plugin, lasciando
+// intatte le icone e ogni altro componente nativo PVE. Le variabili del tema
+// non vengono sovrascritte: il foglio si applica ai soli selettori sotto
+// `.prm-readable`, classe aggiunta ai contenitori generati dal plugin.
+//
+// Nel tema scuro il problema non esiste (lo sfondo e' #1a1a1a e gli stessi
+// colori superano ampiamente la soglia), quindi la regola e' limitata al tema
+// chiaro.
+//
+// La condizione e' una media query, NON una classe sul body: verificato nel
+// DOM reale che il body non riceve alcuna classe di tema, perche' PVE carica
+// il tema scuro come foglio di stile separato con
+// media="(prefers-color-scheme: dark)" (index.html.tpl:20). Un selettore
+// `body:not(.x-dark)` sarebbe sempre vero e scurirebbe anche il tema scuro,
+// peggiorandone il contrasto (misurato: da 5.6:1 a 2.8:1).
+Ext.util.CSS.createStyleSheet([
+    '/* Solo tema chiaro: in quello scuro i colori nativi sono gia\' leggibili. */',
+    '@media (prefers-color-scheme: light) {',
+    '  .prm-readable .good-text { color: #157a2e; }',
+    '  .prm-readable .warning-text { color: #8a6a00; }',
+    '  .prm-readable .critical-text { color: #b3261e; }',
+    '  .prm-readable .faded-text { color: #5f5f5f; }',
+    '}',
+].join('\n'), 'prm-readable');
+
+// ---------------------------------------------------------------------------
 // Formattazione condivisa
 // ---------------------------------------------------------------------------
 Ext.define('PVE.rammanager.Utils', {
@@ -68,6 +102,24 @@ Ext.define('PVE.rammanager.Utils', {
             return '-';
         }
         return Proxmox.Utils.format_size(Number(mib) * 1048576);
+    },
+
+    // Testo colorato leggibile in entrambi i temi.
+    //
+    // Emette DUE classi: quella nativa PVE (`good`/`warning`/`critical`/
+    // `faded`) mantiene il colore originale del tema, la variante `-text`
+    // interviene solo nel tema chiaro per portare il contrasto testo/sfondo
+    // oltre la soglia WCAG AA. Le icone native non sono toccate perche' non
+    // passano da questo helper.
+    //
+    // Il valore e' sempre passato da Ext.htmlEncode: i renderer mostrano
+    // dati che arrivano dalle API (nomi container, motivi), quindi il testo
+    // non va mai inserito grezzo nell'HTML.
+    text: function(cls, value) {
+        var safe = Ext.htmlEncode(String(value === null ||
+                                       value === undefined ? '' : value));
+        return '<span class="' + cls + ' ' + cls + '-text">' + safe +
+            '</span>';
     },
 
     fmtTolerance: function(v, target) {
@@ -169,8 +221,11 @@ Ext.define('PVE.rammanager.Utils', {
             automatic: ['fa-bolt', 'good', gettext('Automatico')],
         };
         var e = map[v] || ['fa-circle-o', '', v || '-'];
-        return '<i class="fa fa-fw ' + e[0] + ' ' + e[1] + '"></i> ' +
-            '<span class="' + e[1] + '">' + Ext.htmlEncode(e[2]) + '</span>';
+        var iconCls = e[1] ? ' ' + e[1] : '';
+        var textCls = e[1] ? e[1] + ' ' + e[1] + '-text' : '';
+        return '<i class="fa fa-fw ' + e[0] + iconCls + '"></i> ' +
+            '<span class="' + textCls + '">' + Ext.htmlEncode(e[2]) +
+            '</span>';
     },
 });
 
@@ -420,6 +475,9 @@ Ext.define('PVE.rammanager.Panel', {
 
         me.grid = Ext.create('Ext.grid.Panel', {
             border: false,
+            // Regole di contrasto per il testo colorato (solo tema chiaro),
+            // definite in PVE.rammanager.
+            componentCls: 'prm-readable',
             store: me.store,
             selModel: { mode: 'MULTI' },
             dockedItems: [me.banner],
@@ -458,8 +516,7 @@ Ext.define('PVE.rammanager.Panel', {
                       var cls = 'good';
                       if (v > t + tol) { cls = 'critical'; }
                       else if (v < t - tol) { cls = 'warning'; }
-                      return '<span class="' + cls + '">' +
-                          Ext.htmlEncode(String(v)) + ' %</span>';
+                      return U.text(cls, String(v) + ' %');
                   } },
                 { text: gettext('Target'), dataIndex: 'target_pct', width: 75,
                   renderer: function(v) { return v + ' %'; } },

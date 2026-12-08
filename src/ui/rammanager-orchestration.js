@@ -251,6 +251,9 @@ Ext.define('PVE.rammanager.Orchestration', {
         me.grid = Ext.create('Ext.grid.Panel', {
             xtype: 'grid',
             border: false,
+            // Regole di contrasto per il testo colorato (solo tema chiaro),
+            // definite in PVE.rammanager.
+            componentCls: 'prm-readable',
             store: me.store,
             // Nel layout a colonne la griglia non ha flex: altezza esplicita
             // come gli altri pannelli della pagina.

@@ -211,6 +211,10 @@ Ext.define('PVE.rammanager.Dashboard', {
             // dc.Summary: columnWidth assegnato da updateColumnWidth
             // (factor=1 -> larghezza piena; mai larghezza fissa o overflow).
             xtype: 'grid',
+            // Abilita le regole di contrasto del testo colorato definite in
+            // PVE.rammanager: agisce solo nel tema chiaro, le icone native
+            // restano invariate.
+            componentCls: 'prm-readable',
             title: gettext('Container LXC'),
             iconCls: 'fa fa-database',
             border: false,
@@ -258,8 +262,20 @@ Ext.define('PVE.rammanager.Dashboard', {
                       return PVE.rammanager.Utils.fmtBytes((v || 0) * 1048576);
                   } },
                 { text: gettext('Utilizzo'), dataIndex: 'used_pct', width: 75,
-                  renderer: function(v) {
-                      return (v === null || v === undefined) ? '-' : v + ' %';
+                  renderer: function(v, meta, rec) {
+                      if (v === null || v === undefined) { return '-'; }
+                      // Stessa semantica della griglia di orchestrazione:
+                      // dentro la banda target+-tolleranza e' regolare,
+                      // sopra e' critico, sotto e' un calo da valutare.
+                      var U = PVE.rammanager.Utils;
+                      var t = Number(rec.data.target_pct);
+                      var tol = Number(rec.data.tolerance_pct);
+                      var cls = 'good';
+                      if (!isNaN(t) && !isNaN(tol)) {
+                          if (Number(v) > t + tol) { cls = 'critical'; }
+                          else if (Number(v) < t - tol) { cls = 'warning'; }
+                      }
+                      return U.text(cls, v + ' %');
                   } },
                 { text: gettext('Target'), dataIndex: 'target_pct', width: 65,
                   // Ridondante con "Tolleranza" che riporta gia' la banda
@@ -300,8 +316,12 @@ Ext.define('PVE.rammanager.Dashboard', {
                       var out = Ext.htmlEncode(String(v));
                       var d = rec.get('delta_oom_kill');
                       if (d > 0) {
-                          out += ' <span class="critical" style="font-weight:bold">' +
-                              '(+' + d + ')</span>';
+                          // Stessa coppia di classi del resto della UI
+                          // (nativa + variante leggibile nel tema chiaro),
+                          // con il grassetto che evidenzia il delta.
+                          out += ' <span class="critical critical-text" ' +
+                              'style="font-weight:bold">(+' + d +
+                              ')</span>';
                       }
                       return out;
                   } },
@@ -318,7 +338,10 @@ Ext.define('PVE.rammanager.Dashboard', {
                       }
                       var U = PVE.rammanager.Utils;
                       var m = U.stateMeta(v);
-                      var out = '<span class="' + m.c + '">' + m.t + '</span>';
+                      // U.text applica la variante leggibile nel tema
+                      // chiaro: senza, il verde/ambra nativo di PVE non
+                      // raggiunge il contrasto AA sul testo.
+                      var out = U.text(m.c, m.t);
                       // D08: la motivazione (perche' e' protetto/bloccato)
                       // e' mostrata sotto lo stato, come fa PVE per i task.
                       var reason = (rec.data.controller || {}).reason;

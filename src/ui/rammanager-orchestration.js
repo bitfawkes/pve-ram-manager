@@ -297,16 +297,19 @@ Ext.define('PVE.rammanager.Orchestration', {
                       return Ext.htmlEncode(v || '-');
                   } },
                 { text: gettext('Priorità'), dataIndex: 'priority', filter: { type: 'string' },
-                  width: 70,
+                  width: 90,
+                  hidden: true,
                   renderer: PVE.rammanager.Utils.priorityRenderer },
                 { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' },
                   width: 85,
                   hidden: true,
                   renderer: PVE.rammanager.Utils.modeRenderer },
                 { text: gettext('Assegnata'), dataIndex: 'current_mib',
-                  width: 80,
+                  // 80px troncano "1.18 GiB": il valore non era leggibile
+                  // (40 celle su 44). 95px lo contengono.
+                  width: 95,
                   renderer: PVE.rammanager.Utils.fmtMib },
-                { text: gettext('Usata'), dataIndex: 'used_mib', width: 75,
+                { text: gettext('Usata'), dataIndex: 'used_mib', width: 90,
                   renderer: PVE.rammanager.Utils.fmtMib },
                 // OOM: numero di terminazioni reali e delta rispetto alla
                 // baseline. Il delta in rosso segnala OOM recenti; il solo
@@ -376,7 +379,14 @@ Ext.define('PVE.rammanager.Orchestration', {
                   } },
                 { text: gettext('Motivo'), dataIndex: 'reason', flex: 2,
                   minWidth: 80,
-                  renderer: Ext.htmlEncode },
+                  // data-qtip (pattern PVE, pvemanagerlib.js:1948): il
+                  // motivo e' spesso piu' lungo della colonna, il tooltip
+                  // mostra il testo completo senza perdere informazione.
+                  renderer: function(v) {
+                      if (!v) { return '-'; }
+                      return '<span data-qtip="' + Ext.htmlEncode(v) +
+                          '">' + Ext.htmlEncode(v) + '</span>';
+                  } },
             ],
             tbar: [
                 {
@@ -759,7 +769,13 @@ Ext.define('PVE.rammanager.Groups', {
             plugins: 'gridfilters',
             columns: [
                 { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, width: 160,
-                  renderer: Ext.htmlEncode },
+                  // data-qtip: pattern PVE (pvemanagerlib.js:1948) per non
+                  // perdere il nome quando la colonna lo tronca.
+                  renderer: function(v) {
+                      var n = v || '-';
+                      return '<span data-qtip="' + Ext.htmlEncode(n) + '">' +
+                          Ext.htmlEncode(n) + '</span>';
+                  } },
                 { text: gettext('Etichetta'), dataIndex: 'label', filter: { type: 'string' },
                   flex: 1, minWidth: 120,
                   renderer: Ext.htmlEncode },

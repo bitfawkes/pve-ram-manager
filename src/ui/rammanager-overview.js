@@ -233,10 +233,16 @@ Ext.define('PVE.rammanager.Dashboard', {
                           '"></i> ' + Ext.htmlEncode(run
                               ? gettext('attivo') : gettext('fermo'));
                   } },
-                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, width: 110,
+                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, width: 125,
+                  // Il nome puo' superare la larghezza della colonna (es.
+                  // "cyberyen.scrypt" richiede 131px): data-qtip come nel
+                  // codice PVE (pvemanagerlib.js:1948), cosi' il tooltip
+                  // ExtJS mostra il valore completo.
                   renderer: function(v, meta, rec) {
-                      return '<i class="fa fa-cube"></i> ' +
-                          Ext.htmlEncode(v || ('CT ' + rec.get('vmid')));
+                      var nome = v || ('CT ' + rec.get('vmid'));
+                      return '<span data-qtip="' + Ext.htmlEncode(nome) +
+                          '"><i class="fa fa-cube"></i> ' +
+                          Ext.htmlEncode(nome) + '</span>';
                   } },
                 { text: gettext('VMID'), dataIndex: 'vmid', filter: { type: 'number' }, width: 65 },
                 { text: gettext('RAM assegnata'), dataIndex: 'max_mib',

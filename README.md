@@ -142,3 +142,46 @@ I picchi hanno un TTL di 2 ore e un decadimento dell'1% per ciclo. Il picco cumu
 ## Licenza
 
 MIT
+
+## Changelog
+
+### 1.0.0 (2026-12-08)
+
+Prima release stabile.
+
+**Correzioni**
+- **Arresto del servizio.** Il ciclo di `run()` era un `while (1)` senza alcuna
+  condizione di uscita: il flag `terminate` impostato da `PVE::Daemon` su
+  SIGTERM non veniva mai letto. Essendo un demone senza worker, l'arresto
+  dipendeva dal SIGKILL inviato da `Daemon::stop()` dopo `stop_wait_time`,
+  con systemd che registrava `code=killed, status=9/KILL` a ogni stop. Ora il
+  ciclo esce in modo ordinato, l'attesa è frazionata a 1 s e prima dell'uscita
+  vengono scritti la baseline OOM e la finestra dei picchi eventualmente
+  modificati. Tre stop consecutivi verificati in ~1.45 s, senza SIGKILL.
+- **Metrica coerente.** Il fabbisogno è calcolato sulla stessa metrica netta
+  della page cache usata per `used_pct`, così la percentuale in GUI coincide
+  con quella su cui il motore decide.
+- **Contrasto WCAG AA.** Le classi native PVE `good`/`warning`/`critical` sono
+  tarate per le icone: usate come colore del testo davano 2.44:1 e 1.45:1.
+  Introdotte le varianti `*-text`, applicate solo al testo e solo nel tema
+  chiaro tramite `prefers-color-scheme`. Misurato: 5.45:1 e 5.07:1 chiaro,
+  6.21:1 e 10.01:1 scuro.
+- **Valori numerici leggibili.** Colonna *RAM assegnata* allargata: `1.18 GiB`
+  veniva troncato in 40 celle su 44. Aggiunto `data-qtip` sui nomi lunghi.
+- **Griglia vuota fino al primo ordinamento.** `store.resumeEvents(true)`:
+  senza l'argomento gli eventi in coda venivano scartati.
+
+**Installazione**
+
+```bash
+cd /root/pve-ram-manager
+sudo ./install.sh
+sudo systemctl restart pveproxy pve-rammanager
+```
+
+`install.sh` supporta `--dry-run` e `--rollback`.
+
+**Requisiti**: Proxmox VE 9.x, Debian 13 (trixie), cgroup v2.
+
+**Rollback**: `./install.sh --rollback` ripristina i file precedenti dai backup
+in `/root/pve-ram-manager-backup-*`.

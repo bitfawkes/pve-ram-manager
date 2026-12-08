@@ -369,7 +369,7 @@ Ext.define('PVE.rammanager.Settings', {
 
     resetDefaults: function() {
         var me = this;
-        Ext.Msg.confirm(
+        PVE.rammanager.Utils.confirm(
             gettext('Ripristina predefiniti'),
             gettext('Riportare tutti i parametri globali ai valori ' +
                     'predefiniti? Le configurazioni individuali non ' +

@@ -319,7 +319,7 @@ Ext.define('PVE.rammanager.ContainerDetail', {
 
     reset: function() {
         var me = this;
-        Ext.Msg.confirm(
+        PVE.rammanager.Utils.confirm(
             gettext('Conferma'),
             Ext.String.format(
                 gettext('Ripristinare i valori globali per il container {0}?'),

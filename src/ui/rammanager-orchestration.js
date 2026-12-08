@@ -644,7 +644,7 @@ Ext.define('PVE.rammanager.Orchestration', {
             return;
         }
 
-        Ext.Msg.confirm(
+        PVE.rammanager.Utils.confirm(
             gettext('Conferma'),
             Ext.String.format(
                 gettext('Applicare {0} variazioni di memoria?'), vmids.length
@@ -785,13 +785,17 @@ Ext.define('PVE.rammanager.Groups', {
                 {
                     text: gettext('Elimina'),
                     iconCls: 'fa fa-trash-o',
+                    // Pattern PVE (pvemanagerlib.js: dangerous: true):
+                    // i pulsanti che distruggono dati sono marcati cosi'
+                    // per l'evidenziazione visiva del tema.
+                    dangerous: true,
                     handler: function() {
                         var sel = me.grid.getSelection();
                         if (!sel.length) {
                             return;
                         }
                         var name = sel[0].get('name');
-                        Ext.Msg.confirm(
+                        PVE.rammanager.Utils.confirm(
                             gettext('Conferma'),
                             Ext.String.format(
                                 gettext('Eliminare il gruppo "{0}"?'), name

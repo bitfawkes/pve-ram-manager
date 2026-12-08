@@ -16,6 +16,30 @@ Ext.ns('PVE.rammanager');
 Ext.define('PVE.rammanager.Utils', {
     singleton: true,
 
+    // Dialog di conferma con bottoni LOCALIZZATI.
+    //
+    // Ext.Msg.confirm() disegna i pulsanti con le etichette inglesi
+    // "Yes"/"No": la traduzione dei pulsanti standard dipende da
+    // Ext.MessageBox.OKYESNO, che PVE non sovrascrive in tutte le lingue.
+    // Il resto della WebGUI usa Ext.Msg.show con buttonText esplicito
+    // (verificato in pvemanagerlib.js: buttonText: { ok: gettext(...) }),
+    // quindi si adotta lo stesso pattern per coerenza.
+    //
+    // Il callback riceve 'yes' o 'no', come Ext.Msg.confirm, cosi' i
+    // chiamanti non cambiano logica.
+    confirm: function(title, msg, callback) {
+        Ext.Msg.show({
+            title: title,
+            message: msg,
+            icon: Ext.Msg.QUESTION,
+            buttons: Ext.Msg.YESNO,
+            buttonText: { yes: gettext('Si'), no: gettext('No') },
+            fn: function(btn) {
+                if (callback) { callback(btn); }
+            },
+        });
+    },
+
     // Delegati al formatter NATIVO PVE (Proxmox.Utils.format_size, unità
     // IEC Ki/Mi/Gi/TiB): nessuna reimplementazione locale della
     // formattazione dimensioni, stesso output del resto della WebGUI.
@@ -466,6 +490,9 @@ Ext.define('PVE.rammanager.Panel', {
                   handler: function() { me.bulkEnable(false); } },
                 { text: gettext('Ripristina globali'),
                   iconCls: 'fa fa-undo',
+                  // Rimuove gli override individuali: azione non banale,
+                  // stessa marcatura dei pulsanti distruttivi PVE.
+                  dangerous: true,
                   handler: function() { me.bulkReset(); } },
                 '-',
                 { text: gettext('Seleziona tutti'),
@@ -677,12 +704,12 @@ Ext.define('PVE.rammanager.Panel', {
     // native PVE (Ext.Msg.confirm).
     resetContainer: function(vmid) {
         var me = this;
-        Ext.Msg.confirm(
+        PVE.rammanager.Utils.confirm(
             gettext('Conferma'),
-            Ext.String.format(
+Ext.String.format(
                 gettext('Ripristinare i valori globali per il container {0}?'),
                 vmid),
-            function(btn) {
+ function(btn) {
                 if (btn !== 'yes') {
                     return;
                 }
@@ -914,7 +941,7 @@ Ext.define('PVE.rammanager.Panel', {
             vmids.join(', ') + '</b><ul>' + lines.join('') + '</ul>';
 
         if (patch.mode === 'automatic') {
-            Ext.Msg.confirm(
+            PVE.rammanager.Utils.confirm(
                 gettext('Conferma modalita AUTOMATICO'),
                 '<b class="critical">' +
                 gettext('La modalita AUTOMATICO modifica realmente la RAM.') +
@@ -927,7 +954,7 @@ Ext.define('PVE.rammanager.Panel', {
             return;
         }
 
-        Ext.Msg.confirm(
+        PVE.rammanager.Utils.confirm(
             gettext('Conferma applicazione'),
             summary,
             function(answer) {
@@ -983,7 +1010,7 @@ Ext.define('PVE.rammanager.Panel', {
             ? gettext('Abilitare il monitoraggio (modalita MONITORAGGIO) per: ')
             : gettext('Disabilitare il monitoraggio per: ');
 
-        Ext.Msg.confirm(
+        PVE.rammanager.Utils.confirm(
             enable ? gettext('Abilita') : gettext('Disabilita'),
             msg + '<b>' + vmids.join(', ') + '</b>?',
             function(answer) {
@@ -1013,11 +1040,11 @@ Ext.define('PVE.rammanager.Panel', {
             return;
         }
         var vmids = sel.map(function(r) { return r.get('vmid'); });
-        Ext.Msg.confirm(
+        PVE.rammanager.Utils.confirm(
             gettext('Ripristina singolarmente'),
-            gettext('Rimuovere le configurazioni individuali (tornano ai ' +
+gettext('Rimuovere le configurazioni individuali (tornano ai ' +
                 'valori globali) per: ') + '<b>' + vmids.join(', ') + '</b>?',
-            function(answer) {
+ function(answer) {
                 if (answer !== 'yes') { return; }
                 vmids.reduce(function(chain, vmid) {
                     return chain.then(function() {

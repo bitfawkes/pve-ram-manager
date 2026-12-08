@@ -225,7 +225,7 @@ Ext.define('PVE.rammanager.Dashboard', {
             store: me.gridStore,
             plugins: 'gridfilters',
             columns: [
-                { text: gettext('Stato'), dataIndex: 'status', filter: { type: 'string' }, width: 90,
+                { text: gettext('Stato'), dataIndex: 'status', filter: { type: 'string' }, width: 80,
                   renderer: function(v) {
                       var run = v === 'running';
                       return '<i class="fa fa-fw ' +
@@ -233,38 +233,46 @@ Ext.define('PVE.rammanager.Dashboard', {
                           '"></i> ' + Ext.htmlEncode(run
                               ? gettext('attivo') : gettext('fermo'));
                   } },
-                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, width: 150,
+                { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' }, width: 110,
                   renderer: function(v, meta, rec) {
                       return '<i class="fa fa-cube"></i> ' +
                           Ext.htmlEncode(v || ('CT ' + rec.get('vmid')));
                   } },
                 { text: gettext('VMID'), dataIndex: 'vmid', filter: { type: 'number' }, width: 65 },
                 { text: gettext('RAM assegnata'), dataIndex: 'max_mib',
-                  width: 115,
+                  width: 95,
+                  hidden: true,
                   renderer: function(v) {
                       return PVE.rammanager.Utils.fmtMib(v);
                   } },
                 { text: gettext('RAM utilizzata'), dataIndex: 'used_mib',
-                  width: 115,
+                  width: 95,
                   renderer: function(v, meta, rec) {
                       if (!rec.data.max_mib) { return '-'; }
                       return PVE.rammanager.Utils.fmtBytes((v || 0) * 1048576);
                   } },
-                { text: gettext('Utilizzo'), dataIndex: 'used_pct', width: 80,
+                { text: gettext('Utilizzo'), dataIndex: 'used_pct', width: 75,
                   renderer: function(v) {
                       return (v === null || v === undefined) ? '-' : v + ' %';
                   } },
-                { text: gettext('Target'), dataIndex: 'target_pct', width: 70,
+                { text: gettext('Target'), dataIndex: 'target_pct', width: 65,
+                  // Ridondante con "Tolleranza" che riporta gia' la banda
+                  // [87.0-93.0]. Nascosta per difetto (pattern PVE
+                  // hidden:true), riattivabile dal menu intestazione.
+                  hidden: true,
                   renderer: function(v) { return v + ' %'; } },
                 { text: gettext('Tolleranza'), dataIndex: 'tolerance_pct',
-                  // 130px: il renderer produce "±3 % [87.0–93.0]" (17
-                  // caratteri); con 95px veniva troncato con i puntini.
-                  width: 130,
+                  width: 115,
+                  // Ridondante con Utilizzo+Target nella pratica
+                  // operativa: nascosta per difetto, riattivabile dal menu
+                  // intestazione (pattern PVE hidden:true).
+                  hidden: true,
                   renderer: function(v, meta, rec) {
                       return PVE.rammanager.Utils.fmtTolerance(
                           v, rec.data.target_pct);
                   } },
-                { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' }, width: 100,
+                { text: gettext('Modalita'), dataIndex: 'mode', filter: { type: 'string' }, width: 90,
+                  hidden: true,
                   renderer: function(v, meta, rec) {
                       if (!rec.data.enabled) {
                           return gettext('non gestito');
@@ -297,7 +305,7 @@ Ext.define('PVE.rammanager.Dashboard', {
                 // minWidth garantisce una larghezza utile e la scrollbar
                 // orizzontale copre il caso in cui non ci sia spazio.
                 { text: gettext('Monitoraggio'), dataIndex: 'state', flex: 1,
-                  minWidth: 200,
+                  minWidth: 130,
                   renderer: function(v, meta, rec) {
                       if (!rec.data.enabled) {
                           return '-';

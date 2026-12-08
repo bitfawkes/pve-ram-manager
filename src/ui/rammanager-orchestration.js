@@ -291,23 +291,23 @@ Ext.define('PVE.rammanager.Orchestration', {
                 { text: gettext('Nome'), dataIndex: 'name', filter: { type: 'string' },
                   flex: 1, minWidth: 130,
                   renderer: Ext.htmlEncode },
-                { text: gettext('Gruppo'), dataIndex: 'group', filter: { type: 'string' }, width: 100,
+                { text: gettext('Gruppo'), dataIndex: 'group', filter: { type: 'string' }, width: 90,
                   renderer: function(v) {
                       return Ext.htmlEncode(v || '-');
                   } },
-                { text: gettext('Priorità'), dataIndex: 'priority', filter: { type: 'string' }, width: 90,
+                { text: gettext('Priorità'), dataIndex: 'priority', filter: { type: 'string' }, width: 80,
                   renderer: PVE.rammanager.Utils.priorityRenderer },
-                { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' }, width: 105,
+                { text: gettext('Modalità'), dataIndex: 'mode', filter: { type: 'string' }, width: 95,
                   renderer: PVE.rammanager.Utils.modeRenderer },
                 { text: gettext('Assegnata'), dataIndex: 'current_mib',
-                  width: 100,
+                  width: 90,
                   renderer: PVE.rammanager.Utils.fmtMib },
-                { text: gettext('Usata'), dataIndex: 'used_mib', width: 95,
+                { text: gettext('Usata'), dataIndex: 'used_mib', width: 85,
                   renderer: PVE.rammanager.Utils.fmtMib },
                 // OOM: numero di terminazioni reali e delta rispetto alla
                 // baseline. Il delta in rosso segnala OOM recenti; il solo
                 // cumulativo (grande su container vecchi) non e' indicativo.
-                { text: gettext('OOM'), dataIndex: 'oom_kill', width: 90,
+                { text: gettext('OOM'), dataIndex: 'oom_kill', width: 80,
                   align: 'right',
                   renderer: function(v, meta, rec) {
                       if (v === null || v === undefined) { return '-'; }
@@ -324,7 +324,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                 // ordinabile, quindi il click sull'intestazione non faceva
                 // nulla. L'ordinamento avviene sul campo numerico
                 // used_pct_frac, non sul testo visualizzato.
-                { text: gettext('%'), dataIndex: 'used_pct_frac', width: 130,
+                { text: gettext('%'), dataIndex: 'used_pct_frac', width: 110,
                   tdCls: 'x-progressbar-default-cell',
                   xtype: 'widgetcolumn',
                   sortable: true,
@@ -334,9 +334,9 @@ Ext.define('PVE.rammanager.Orchestration', {
                       warningThreshold: 0.8,
                       criticalThreshold: 0.9,
                   } },
-                { text: gettext('Azione'), dataIndex: 'action', width: 110,
+                { text: gettext('Azione'), dataIndex: 'action', width: 100,
                   renderer: PVE.rammanager.Utils.actionRenderer },
-                { text: gettext('Stato'), dataIndex: 'state', width: 150,
+                { text: gettext('Stato'), dataIndex: 'state', width: 135,
                   renderer: function(v, meta, rec) {
                       var U = PVE.rammanager.Utils;
                       var m = U.stateMeta(v);
@@ -356,7 +356,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                       return out;
                   } },
                 { text: gettext('Obiettivo'), dataIndex: 'target_mib',
-                  width: 100,
+                  width: 90,
                   renderer: function(v, meta, rec) {
                       // Con una proposta mostra la nuova dimensione; senza
                       // proposta il target coincide col limite corrente e la
@@ -415,12 +415,24 @@ Ext.define('PVE.rammanager.Orchestration', {
             items: [{
                 xtype: 'container',
                 itemId: 'itemcontainer',
-                layout: 'column',
-                minWidth: 700,
+                // layout 'anchor' invece di 'column'.
+                //
+                // Con 'column' i figli gia' istanziati (me.summaryPanel,
+                // me.grid, ...) NON ricevono i `defaults.columnWidth`, perche'
+                // defaults si applica solo alla creazione. Risultato: la
+                // griglia restava larga quanto il proprio contenuto (~755 px)
+                // dentro una card da 981 px, generando una scrollbar
+                // orizzontale e tagliando le colonne a destra.
+                // Con anchor ogni figlio occupa l'intera larghezza del
+                // contenitore e si adatta al resize, come i pannelli impilati
+                // di PVE.node.Summary.
+                layout: {
+                    type: 'anchor',
+                    anchor: '100%',
+                },
                 defaults: {
-                    minHeight: 360,
+                    anchor: '100%',
                     padding: 5,
-                    columnWidth: 1,
                 },
                 items: [
                     me.summaryPanel,
@@ -673,19 +685,12 @@ Ext.define('PVE.rammanager.Orchestration', {
     },
     resetOom: function() {
         var me = this;
-        Ext.Msg.show({
-            title: gettext('Conferma'),
-            msg: gettext('Azzerare il contatore OOM di tutti i container? '
+        PVE.rammanager.Utils.confirm(
+            gettext('Conferma'),
+            gettext('Azzerare il contatore OOM di tutti i container? '
                 + "Gli OOM gia' avvenuti non verranno piu' conteggiati "
                 + 'come delta.'),
-            icon: Ext.Msg.QUESTION,
-            // Bottoni espliciti tradotti: Ext.Msg.confirm usa le etichette
-            // inglesi "Yes"/"No" perche' la localizzazione dei pulsanti
-            // standard dipende da Ext.MessageBox.OKYESNO, non sempre
-            // sovrascritto da PVE.
-            buttons: Ext.Msg.YESNO,
-            buttonText: { yes: gettext('Si'), no: gettext('No') },
-            fn: function(btn) {
+            function(btn) {
                 if (btn !== 'yes') {
                     return;
                 }
@@ -707,8 +712,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                     Ext.Msg.alert(gettext('Errore'),
                         Ext.String.htmlEncode(err.message));
                 });
-            },
-        });
+            });
     },
 });
 

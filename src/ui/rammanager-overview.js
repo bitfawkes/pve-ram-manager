@@ -478,15 +478,12 @@ Ext.define('PVE.rammanager.Dashboard', {
 
     resetOom: function() {
         var me = this;
-        Ext.Msg.show({
-            title: gettext('Conferma'),
-            msg: gettext('Azzerare il contatore OOM di tutti i container? '
+        PVE.rammanager.Utils.confirm(
+            gettext('Conferma'),
+            gettext('Azzerare il contatore OOM di tutti i container? '
                 + "Gli OOM gia' avvenuti non verranno piu' conteggiati "
                 + 'come delta.'),
-            icon: Ext.Msg.QUESTION,
-            buttons: Ext.Msg.YESNO,
-            buttonText: { yes: gettext('Si'), no: gettext('No') },
-            fn: function(btn) {
+            function(btn) {
                 if (btn !== 'yes') {
                     return;
                 }
@@ -508,8 +505,7 @@ Ext.define('PVE.rammanager.Dashboard', {
                     Ext.Msg.alert(gettext('Errore'),
                         Ext.String.htmlEncode(err.message));
                 });
-            },
-        });
+            });
     },
 
     load: function() {

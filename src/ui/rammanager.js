@@ -38,6 +38,18 @@ Ext.define('PVE.rammanager.Utils', {
                 if (callback) { callback(btn); }
             },
         });
+        // Ext.Msg e' un singleton: i bottoni delle chiamate precedenti
+        // restano nel DOM e il dialog puo' mostrare 4 pulsanti
+        // (OK/Si/No/Cancel). Si nascondono quelli non pertinenti per
+        // avere esattamente la coppia Si/No come i dialog nativi PVE.
+        var win = Ext.Msg.getDialog();
+        if (win) {
+            win.query('button').forEach(function(b) {
+                if (b.text !== gettext('Si') && b.text !== gettext('No')) {
+                    b.hide();
+                }
+            });
+        }
     },
 
     // Delegati al formatter NATIVO PVE (Proxmox.Utils.format_size, unità

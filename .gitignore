@@ -1,0 +1,19 @@
+# Backup e file generati localmente
+backups/
+*.bak
+*.bak-*
+*.tmp
+*.orig
+*.rej
+
+# Manifest calcolati a runtime
+MANIFEST-V6.sha256
+MANIFEST-*.sha256
+
+# Stato runtime
+/var/
+
+# Editor e sistema
+.DS_Store
+*.swp
+*~

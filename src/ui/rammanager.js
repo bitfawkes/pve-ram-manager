@@ -74,7 +74,9 @@ Ext.define('PVE.rammanager.Utils', {
         if (v === null || v === undefined) { return '-'; }
         var lo = Math.max(0, Number(target) - Number(v)).toFixed(1);
         var hi = Math.min(100, Number(target) + Number(v)).toFixed(1);
-        return '\u00B1' + v + ' % [' + lo + '\u2013' + hi + ']';
+        // Numeri, ma encode difensivo: il renderer produce HTML.
+        return '\u00B1' + Ext.htmlEncode(String(v)) + ' % [' + lo +
+            '\u2013' + hi + ']';
     },
 
     modeMeta: function(v) {
@@ -82,14 +84,14 @@ Ext.define('PVE.rammanager.Utils', {
             disabled: { t: gettext('Disabilitato'), c: '' },
             monitor: { t: gettext('Monitoraggio'), c: 'warning' },
             approval: { t: gettext('Approvazione'), c: 'warning' },
-            automatic: { t: gettext('Automatico'), c: 'pmx-ok' },
+            automatic: { t: gettext('Automatico'), c: 'good' },
         };
         return map[v] || map.disabled;
     },
 
     stateMeta: function(v) {
         var map = {
-            regular: { t: gettext('Regolare'), c: 'pmx-ok' },
+            regular: { t: gettext('Regolare'), c: 'good' },
             increase: { t: gettext('Aumento'), c: 'warning' },
             decrease: { t: gettext('Riduzione'), c: 'info-blue' },
             evaluating: { t: gettext('Valutazione'), c: 'warning' },
@@ -430,7 +432,7 @@ Ext.define('PVE.rammanager.Panel', {
                 { text: gettext('Stato'), dataIndex: 'status', width: 75,
                   renderer: function(v) {
                       return v === 'running'
-                          ? '<span class="pmx-ok">' + gettext('Attivo') +
+                          ? '<span class="good">' + gettext('Attivo') +
                             '</span>'
                           : '<span >' + gettext('Fermo') +
                             '</span>';
@@ -450,10 +452,14 @@ Ext.define('PVE.rammanager.Panel', {
                       if (v === null || v === undefined) { return '-'; }
                       var t = Number(rec.data.target_pct);
                       var tol = Number(rec.data.tolerance_pct);
-                      var cls = 'pmx-ok';
+                      // Classi native PVE: 'good'/'warning'/'critical'.
+                      // Prima era 'pmx-ok', che non esiste nel tema: il
+                      // valore nella banda restava senza colore.
+                      var cls = 'good';
                       if (v > t + tol) { cls = 'critical'; }
                       else if (v < t - tol) { cls = 'warning'; }
-                      return '<span class="' + cls + '">' + v + ' %</span>';
+                      return '<span class="' + cls + '">' +
+                          Ext.htmlEncode(String(v)) + ' %</span>';
                   } },
                 { text: gettext('Target'), dataIndex: 'target_pct', width: 75,
                   renderer: function(v) { return v + ' %'; } },

@@ -500,7 +500,7 @@ Ext.define('PVE.rammanager.History', {
                 { text: gettext('Esito'), dataIndex: 'result', width: 110,
                   renderer: function(v, meta, rec) {
                       var map = {
-                          applied: ['pmx-ok', gettext('applicata')],
+                          applied: ['good', gettext('applicata')],
                           simulated: ['warning', gettext('simulata')],
                           proposed: ['warning', gettext('proposta')],
                           rejected: ['warning', gettext('rifiutata')],

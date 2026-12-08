@@ -294,7 +294,7 @@ Ext.define('PVE.rammanager.Dashboard', {
                       var out = Ext.htmlEncode(String(v));
                       var d = rec.get('delta_oom_kill');
                       if (d > 0) {
-                          out += ' <span style="color:#c00;font-weight:bold">' +
+                          out += ' <span class="critical" style="font-weight:bold">' +
                               '(+' + d + ')</span>';
                       }
                       return out;

@@ -26,22 +26,15 @@ function floorSourceLabel(src) {
     return t ? ' \u00B7 ' + t : '';
 }
 
-// Palette semantica del tema PVE dark (verde #6fcf6f, warning #ffae0b,
-// critico #ce3c3c, neutro #bfbfbf): usata dai pallini di stato del
-// riepilogo, identica a quella del riepilogo istanze Redis.
-if (!window._prmRamSummaryCss) {
-    window._prmRamSummaryCss = true;
-    Ext.util.CSS.createStyleSheet(
-        '.prm-ok { color: #6fcf6f; }' +
-        '.prm-warn { color: #ffae0b; }' +
-        '.prm-err { color: #ce3c3c; }' +
-        '.prm-off { color: #bfbfbf; }' +
-        '.prm-bar-bg { background-color: rgba(255,255,255,0.15); }' +
-        '.prm-bar-ok { background-color: #6fcf6f; }' +
-        '.prm-bar-warn { background-color: #ffae0b; }' +
-        '.prm-bar-crit { background-color: #ce3c3c; }',
-        'prm-ram-summary-css');
-}
+// Pallini di stato del riepilogo.
+//
+// I colori NON sono definiti qui: si usano le classi native PVE
+// `good` / `warning` / `critical` / `faded` definite in
+// /usr/share/javascript/proxmox-widget-toolkit/css/ext6-pmx.css, cosi' il
+// pannello segue il tema (chiaro/scuro) come ogni altro componente PVE.
+//
+// In precedenza questo blocco definiva quattro classi `.prm-bar-*` che non
+// erano referenziate da nessun renderer (codice morto, rimosso).
 
 // Model RRD per i grafici (come i pve-rrd-* nativi): `time` deve essere
 // date/timestamp per l'asse temporale di proxmoxRRDChart.
@@ -325,7 +318,7 @@ Ext.define('PVE.rammanager.Orchestration', {
                       var out = Ext.htmlEncode(String(v));
                       var d = rec.get('delta_oom_kill');
                       if (d > 0) {
-                          out += ' <span style="color:#c00;font-weight:bold">' +
+                          out += ' <span class="critical" style="font-weight:bold">' +
                               '(+' + d + ')</span>';
                       }
                       return out;
@@ -605,15 +598,15 @@ Ext.define('PVE.rammanager.Orchestration', {
                 // attesa, rosso decisioni bloccate).
                 var stCls, stTxt;
                 if (blocked > 0) {
-                    stCls = 'prm-err';
+                    stCls = 'critical';
                     stTxt = Ext.String.format(
                         gettext('{0} decisioni bloccate'), blocked);
                 } else if (changes > 0) {
-                    stCls = 'prm-warn';
+                    stCls = 'warning';
                     stTxt = Ext.String.format(
                         gettext('{0} variazioni in attesa'), changes);
                 } else {
-                    stCls = 'prm-ok';
+                    stCls = 'good';
                     stTxt = gettext('attivo');
                 }
                 d.status.updateValue(

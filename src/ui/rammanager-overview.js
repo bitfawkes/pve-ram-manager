@@ -456,8 +456,7 @@ Ext.define('PVE.rammanager.Dashboard', {
         // riallineata se la misura del corpo era transitoria durante il
         // resize (evento nativo Ext, nessun timer; setHeight solo se il
         // delta e' significativo per evitare loop di layout).
-        me.on('afterlayout', function() { me.relayoutGrid(); });
-        // Prima applicazione: senza questo la griglia resterebbe a
+        me.on('afterlayout', function() { me.relayoutGrid(); });        // Prima applicazione: senza questo la griglia resterebbe a
         // columnWidth 0.5 fino al primo resize della finestra, perche'
         // relayoutGrid viene invocato solo dagli eventi.
         me.on('afterrender', function() {
@@ -490,6 +489,32 @@ Ext.define('PVE.rammanager.Dashboard', {
     relayoutGrid: function() {
         var me = this;
         if (!me.rendered || !me.grid) { return; }
+
+        // GUARDIA DI RIENTRANZA (fix Missione 26).
+        //
+        // relayoutGrid e' invocato da 'afterlayout'. Al suo interno chiama
+        // fixGridColumnWidth(), che a sua volta invoca me.updateLayout():
+        // quel relayout riemette 'afterlayout' e il ciclo riparte.
+        // Il solo controllo sul delta di altezza non basta, perche' ad ogni
+        // giro updateColumnWidth cambia la larghezza dei figli e quindi
+        // l'altezza del testo: il delta non scende mai sotto la soglia.
+        // Risultato misurato in produzione: "RangeError: Maximum call stack
+        // size exceeded" e, dopo la visita a questa pagina, layout corrotto
+        // in TUTTE le altre schede della WebGUI.
+        //
+        // Il flag impedisce la ricorsione: le passate annidate escono subito
+        // e il ricalcolo esterno completa il lavoro.
+        if (me._inRelayout) { return; }
+        me._inRelayout = true;
+        try {
+            me._relayoutGridImpl();
+        } finally {
+            me._inRelayout = false;
+        }
+    },
+
+    _relayoutGridImpl: function() {
+        var me = this;
 
         // Aggiornamento colonne responsive (meccanismo nativo PVE):
         // la card e' il contenitore a colonne, come in PVE.redis.ClusterCard.
@@ -552,7 +577,10 @@ Ext.define('PVE.rammanager.Dashboard', {
             // Deve essere contata come una colonna piena.
             me.grid.flex = undefined;
         }
-        if (me.rendered) {
+        // updateLayout() riemette 'afterlayout', che richiama relayoutGrid():
+        // senza questa guardia il ciclo relayoutGrid -> fixGridColumnWidth ->
+        // updateLayout non termina (Stack overflow, vedi commento sopra).
+        if (me.rendered && !me._inRelayout) {
             me.updateLayout();
         }
     },

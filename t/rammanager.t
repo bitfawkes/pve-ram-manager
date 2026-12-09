@@ -979,4 +979,48 @@ subtest 'used_bytes accetta il parametro metrica opzionale' => sub {
     is(scalar(@warn), 0, 'nessun warning su metrica omessa');
 };
 
+subtest 'la dashboard non ricorre fra afterlayout e relayoutGrid' => sub {
+    # Regressione (Missione 26): dopo aver visitato la dashboard RAM Manager
+    # TUTTE le altre schede della WebGUI renderizzavano male.
+    #
+    # Causa: relayoutGrid() era agganciato a 'afterlayout' e al suo interno
+    # chiamava fixGridColumnWidth(), che invoca me.updateLayout(). Quel
+    # relayout riemetteva 'afterlayout' -> ricorsione infinita:
+    #   RangeError: Maximum call stack size exceeded
+    #   at fixGridColumnWidth (pve-rammanager-overview.js:556)
+    #   at relayoutGrid       (:503)
+    #   at <afterlayout>      (:459)
+    # Il controllo sul delta di altezza non bastava: updateColumnWidth
+    # cambia la larghezza dei figli ad ogni giro, quindi l'altezza del testo
+    # cambia e il delta non scende mai sotto la soglia.
+    #
+    # Il difetto era invisibile ai test perche' nessuno eseguiva il codice
+    # in un DOM reale: e' emerso solo nella WebGUI.
+    my $f = '/root/pve-ram-manager/src/ui/rammanager-overview.js';
+    open(my $fh, '<', $f) or die "$f: $!";
+    local $/;
+    my $src = <$fh>;
+    close($fh);
+
+    # la logica e' separata: relayoutGrid e' solo un wrapper con guardia
+    like($src, qr/_relayoutGridImpl: function\(\)/,
+        'la logica e\' separata in _relayoutGridImpl');
+
+    # relayoutGrid imposta e azzera il flag
+    like($src, qr/if \(me\._inRelayout\) \{ return; \}/,
+        'relayoutGrid esce se e\' gia\' in corso (guardia di rientranza)');
+    like($src, qr/me\._inRelayout = true;/,
+        'relayoutGrid imposta il flag prima di lavorare');
+    like($src, qr/\} finally \{\s*\n\s*me\._inRelayout = false;/,
+        'il flag viene azzerato anche in caso di eccezione');
+
+    # updateLayout() protetto dalla guardia
+    like($src, qr/me\.rendered && !me\._inRelayout/,
+        'updateLayout() non viene invocato mentre un relayout e\' in corso');
+
+    # il flag deve essere dichiarato/letto esattamente dove serve
+    my $n = () = $src =~ /_inRelayout/g;
+    cmp_ok($n, '>=', 4, "guardie presenti ($n riferimenti)");
+};
+
 done_testing();

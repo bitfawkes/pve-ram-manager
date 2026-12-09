@@ -245,6 +245,9 @@ Ext.define('PVE.rammanager.Settings', {
     loadProfiles: function() {
         var me = this;
         return PVE.rammanager.API.get('/profiles').then(function(res) {
+            // La risposta puo' arrivare dopo la distruzione del pannello:
+            // store e riferimenti interni non sono piu' validi.
+            if (me.destroyed || !me.profileStore) { return; }
             var list = (res && res.profiles) || [];
             me.profileStore.loadData(list);
             me._profiles = {};

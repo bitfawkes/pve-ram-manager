@@ -94,8 +94,29 @@ src/
     rammanager-menu.js        voce di menu
     rammanager-container-detail.js  dettaglio container
   bin/, sbin/                 wrapper eseguibili
-t/rammanager.t                suite di test (50 test)
+t/rammanager.t                suite di test (54 test)
 ```
+
+### Interfaccia WebGUI
+
+La pagina **RAM Manager** è composta da tre blocchi, tutti figli diretti della
+card a colonne (`layout: 'column'`, `minWidth: 700`,
+`defaults: { padding: 5, columnWidth: 1 }`):
+
+| Blocco | Struttura | Contenuto |
+|---|---|---|
+| **Stato** | `hbox` a 3 colonne `flex: 1` | `pveHealthWidget` orchestratore, box `tpl` con Gestiti/Automatici/Problemi, `pveHealthWidget` politica |
+| **Risorse** | `hbox` a 3 colonne `flex: 1` | tre `proxmoxGauge`: Memoria CT, RAM host, Allocazione |
+| **Container LXC** | griglia `columnWidth: 1` | stato, RAM, utilizzo, target, OOM, monitoraggio |
+
+`Proxmox.Utils.updateColumnWidth` dispone i blocchi in colonne: sotto i 1400 px
+di larghezza sono impilati a larghezza piena, sopra si affiancano a due a due.
+La griglia è riportata a riga intera da `fixGridColumnWidth`.
+
+L'altezza della griglia è estesa da `relayoutGrid()` fino a riempire lo spazio
+residuo della pagina (`Math.max(250, bodyH - 10 - topH)`), così non resta
+spazio vuoto sotto la tabella. Il refresh è affidato a
+`Proxmox.data.UpdateStore` (`interval: 5000`).
 
 ### Endpoint REST
 
@@ -119,8 +140,8 @@ Montati su `/api2/extjs/rammanager` (non sotto `/nodes/{node}`):
 ## Test
 
 ```bash
-perl -I src t/rammanager.t          # 49 test
-perl -I src t/rammanager.t --real   # 52 test, include letture cgroup reali
+perl -I src t/rammanager.t          # 54 test
+perl -I src t/rammanager.t --real   # include letture cgroup reali (dipende dallo stato vivo)
 ```
 
 La suite copre: metrica netta vs grezza, taint mode di Perl, decadimento dei picchi, plausibilità dei picchi osservati, calcolo del floor, persistenza della baseline, reset OOM.
@@ -144,6 +165,24 @@ I picchi hanno un TTL di 2 ore e un decadimento dell'1% per ciclo. Il picco cumu
 MIT
 
 ## Changelog
+
+### 1.0.1 (2026-12-09) — ricorsione di layout
+
+**Corretto**
+- **Ricorsione `afterlayout → relayoutGrid → fixGridColumnWidth → updateLayout`.**
+  Dopo la visita alla pagina RAM Manager tutte le altre schede della WebGUI
+  renderizzavano male. Causa: `relayoutGrid()` è invocato da `afterlayout`, al
+  suo interno `fixGridColumnWidth()` chiama `updateLayout()`, che riemette
+  `afterlayout` e riavvia il ciclo. Il solo controllo sul delta di altezza non
+  bastava perché `updateColumnWidth` cambia la larghezza dei figli a ogni giro,
+  quindi il delta non scendeva mai sotto la soglia. Risultato in produzione:
+  `RangeError: Maximum call stack size exceeded` e layout corrotto nelle altre
+  schede. Introdotta la guardia di rientranza `_inRelayout` con `try/finally`
+  che separa `relayoutGrid()` da `_relayoutGridImpl()`; `fixGridColumnWidth`
+  esce subito se il flag è attivo.
+
+**Verificato** in browser: 8 navigazioni miste fra tutte le schede, layout
+1675×1108 stabile, zero errori JavaScript, 1246 test della suite superati.
 
 ### 1.0.0 (2026-12-08)
 

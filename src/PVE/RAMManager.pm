@@ -861,6 +861,14 @@ sub used_bytes {
 sub calculate_target {
     my ($used, $target_pct) = @_;
     return undef if !$used || !$target_pct;
+    # Un target_pct <= 0 produceva una divisione per zero (target 0) oppure
+    # un valore NEGATIVO: con target_pct = -5 e used = 1000 il risultato era
+    # -19999 byte, cioe' una memoria negativa propagata al calcolo del target
+    # del container. La funzione e' pubblica e viene chiamata anche da
+    # API2::RAMManager con valori che non passano da normalize_params(), dove
+    # il clamp su PCT_MIN/PCT_MAX e' l'unica difesa.
+    return undef if $target_pct <= 0;
+    return undef if $target_pct > 100;
     return int($used / ($target_pct / 100) + 0.5);
 }
 
@@ -895,7 +903,26 @@ sub band {
     my $hi = $target_pct + $tolerance_pct;
     $lo = 0 if $lo < 0;
     $hi = 100 if $hi > 100;
-    return ($lo, $hi);
+    # Una tolleranza NEGATIVA invertiva la banda: con target 75 e
+    # tolleranza -10 si otteneva (85, 65), cioe' minimo MAGGIORE del
+    # massimo. Con una banda invertita ogni confronto "sopra/sotto"
+    # risponde al contrario e il controller aumenta la memoria quando
+    # dovrebbe ridurla (o viceversa).
+    # Si normalizza la tolleranza con il valore assoluto (una tolleranza
+    # negativa e' priva di senso: la banda e' simmetrica per definizione) e
+    # si applica il clamp DOPO, cosi' i limiti fisici valgono sempre.
+    my $tol = abs($tolerance_pct // 0);
+    # Anche il TARGET va confinato: con target -5 e tolleranza 0 la banda
+    # risultava (-5, -5), fuori dall'intervallo fisico [0, 100].
+    my $tgt = $target_pct // 0;
+    $tgt = 0   if $tgt < 0;
+    $tgt = 100 if $tgt > 100;
+    my $lo2 = $tgt - $tol;
+    my $hi2 = $tgt + $tol;
+    $lo2 = 0 if $lo2 < 0;
+    $hi2 = 100 if $hi2 > 100;
+    ($lo2, $hi2) = ($hi2, $lo2) if $lo2 > $hi2;
+    return ($lo2, $hi2);
 }
 
 # Margine anti-OOM proporzionale al fabbisogno osservato.

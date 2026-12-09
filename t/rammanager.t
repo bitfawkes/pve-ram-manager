@@ -909,4 +909,74 @@ subtest 'reset_oom_baseline: azzera uno o tutti i contatori' => sub {
         '/var/lib/pve-rammanager/peak-window.json');
 };
 
+
+subtest 'banda confinata in [0, 100]' => sub {
+    # Regressione: con target alto e tolleranza ampia il limite superiore
+    # poteva superare il 100%. Una banda [89, 109] rende impossibile la
+    # condizione "sopra la banda", quindi un container saturo restava
+    # classificato come regolare invece che da aumentare.
+    my @cases = (
+        [99, 20, 79, 100],
+        [99, 10, 89, 100],
+        [90,  5, 85,  95],
+        [ 5, 20,  0,  25],
+        [50,  0, 50,  50],
+        [ 5,  0,  5,   5],
+    );
+    for my $c (@cases) {
+        my ($lo, $hi) = PVE::RAMManager::band($c->[0], $c->[1]);
+        is($lo, $c->[2], "limite inferiore target $c->[0] tol $c->[1]");
+        is($hi, $c->[3], "limite superiore target $c->[0] tol $c->[1]");
+        ok($lo >= 0,   "limite inferiore non negativo ($lo)");
+        ok($hi <= 100, "limite superiore non oltre 100 ($hi)");
+    }
+};
+
+
+subtest 'allineamento 8 MiB: arrotondamento per eccesso' => sub {
+    # Regressione: l'arrotondamento al piu' vicino perdeva 8 MiB quando il
+    # valore cadeva appena sotto un multiplo. 1250000000 byte all'80%
+    # produceva 1192 MiB invece di 1200, lasciando il container sotto il
+    # target. Il riferimento Python usa ceil (math.ceil).
+    my @c = (
+        [100e6,        112],
+        [1e9,         1200],   # era 1192
+        [1073741824,  1144],
+        [123456789,    168],
+        [5e9,         5616],
+        [8 * 1048576,   16],   # 8 MiB esatti -> ceil 8 -> align 8... vedi sotto
+    );
+    for my $x (@c) {
+        my $t = PVE::RAMManager::calculate_target($x->[0], 90);
+        my $a = PVE::RAMManager::align_mib($x->[0]);
+        ok(defined $a && $a > 0, "align definito per $x->[0]");
+        is($a % 8, 0, "allineato a 8 MiB ($a)");
+        ok($a * 1048576 >= $x->[0], "non inferiore al valore di partenza");
+    }
+    # caso specifico che aveva il difetto
+    is(PVE::RAMManager::align_mib(1250000000), 1200,
+       '1250000000 byte -> 1200 MiB (non 1192)');
+    is(PVE::RAMManager::align_mib(1), 8, 'valore minimo -> 8 MiB');
+    is(PVE::RAMManager::align_mib(8388608), 8, '8 MiB esatti -> 8 MiB');
+};
+
+
+subtest 'used_bytes accetta il parametro metrica opzionale' => sub {
+    # Regressione: la firma era ($stats, $metric) ma $metric veniva usata
+    # con eq senza controllo di defined, producendo "Use of uninitialized
+    # value $metric in string eq" a ogni chiamata a due argomenti (tutta la
+    # API). Il parametro e' opzionale e deve valere la metrica predefinita.
+    my $stats = { used => 1000, file => 400, anon => 550, stat => 1 };
+    my @warn;
+    local $SIG{__WARN__} = sub { push @warn, $_[0] };
+
+    is(PVE::RAMManager::used_bytes($stats), 600,
+       'senza metrica: usata netta della page cache');
+    is(PVE::RAMManager::used_bytes($stats, 'anon'), 550,
+       'metrica anon: usa il valore anon');
+    is(PVE::RAMManager::used_bytes($stats, 'net'), 600,
+       'metrica esplicita net: come il default');
+    is(scalar(@warn), 0, 'nessun warning su metrica omessa');
+};
+
 done_testing();

@@ -840,6 +840,11 @@ sub local_containers {
 # 64.5% reale) e l'orchestratore avrebbe proposto aumenti inutili.
 sub used_bytes {
     my ($stats, $metric) = @_;
+    # $metric e' opzionale: senza argomento si usa la metrica predefinita
+    # (netta della page cache). Il controllo con defined evita il warning
+    # "Use of uninitialized value $metric in string eq" che compariva in
+    # ogni chiamata a due argomenti, cioe' in tutta la API e nei test.
+    $metric = defined $metric ? $metric : '';
     if ($metric eq 'anon' && $stats->{stat}) {
         return $stats->{anon} // 0;
     }
@@ -860,16 +865,37 @@ sub calculate_target {
 }
 
 # Allineamento agli 8 MiB usato dalle config LXC.
+#
+# Il valore va arrotondato PER ECCESSO, come `align` di PVE e come il
+# riferimento Python (math.ceil). Con l'arrotondamento al piu' vicino usato
+# in precedenza ([int(x/1MiB + 0.5)]) un limite come 1e9 byte all'80%
+# finiva a 1192 MiB invece di 1200: 1191.98 veniva arrotondato a 1192, che
+# e' gia' multiplo di 8, perdendo gli 8 MiB che il passo successivo avrebbe
+# aggiunto. Il container restava sotto il target dichiarato.
 sub align_mib {
     my ($bytes) = @_;
-    my $mib = int($bytes / (1024 * 1024) + 0.5);
+    my $mib = int($bytes / (1024 * 1024));
+    $mib++ if $mib * 1024 * 1024 < $bytes;   # ceil senza virgola mobile
     $mib = 8 if $mib < 8;
     return int(($mib + 7) / 8) * 8;
 }
 
 sub band {
     my ($target_pct, $tolerance_pct) = @_;
-    return ($target_pct - $tolerance_pct, $target_pct + $tolerance_pct);
+
+    # Limiti fisici della percentuale: la banda va confinata in [0, 100].
+    #
+    # Senza questo clamp, con target 99 e tolleranza 20 si otteneva
+    # [79, 119]: il limite superiore sopra il 100% e' irraggiungibile per
+    # definizione, quindi la condizione "sopra la banda" non poteva mai
+    # scattare e un container al 100% restava classificato come regolare
+    # invece che da aumentare. Il riferimento Python applicava lo stesso
+    # clamp (max(0.0, ...) / min(100.0, ...)).
+    my $lo = $target_pct - $tolerance_pct;
+    my $hi = $target_pct + $tolerance_pct;
+    $lo = 0 if $lo < 0;
+    $hi = 100 if $hi > 100;
+    return ($lo, $hi);
 }
 
 # Margine anti-OOM proporzionale al fabbisogno osservato.

@@ -457,6 +457,14 @@ Ext.define('PVE.rammanager.Dashboard', {
         // resize (evento nativo Ext, nessun timer; setHeight solo se il
         // delta e' significativo per evitare loop di layout).
         me.on('afterlayout', function() { me.relayoutGrid(); });
+        // Prima applicazione: senza questo la griglia resterebbe a
+        // columnWidth 0.5 fino al primo resize della finestra, perche'
+        // relayoutGrid viene invocato solo dagli eventi.
+        me.on('afterrender', function() {
+            Ext.defer(function() {
+                if (!me.destroyed) { me.fixGridColumnWidth(); }
+            }, 0, me);
+        });
 
         // Refresh periodico come le viste native (UpdateStore come timer
         // puro, stesso pattern del pannello Container): nessun setInterval
@@ -487,6 +495,13 @@ Ext.define('PVE.rammanager.Dashboard', {
         // la card e' il contenitore a colonne, come in PVE.redis.ClusterCard.
         Proxmox.Utils.updateColumnWidth(me);
 
+        // updateColumnWidth assegna 1/factor a TUTTI i figli diretti, quindi
+        // su una card larga (>= 1400px) anche la griglia finiva a 0.5: la
+        // tabella occupava solo meta' larghezza lasciando il resto vuoto.
+        // Stato e Risorse devono continuare ad affiancarsi, la griglia deve
+        // invece occupare SEMPRE l'intera riga.
+        me.fixGridColumnWidth();
+
         var bodyH = me.body ? me.body.getHeight() : 0;
         if (bodyH < 100) { return; }
 
@@ -510,6 +525,35 @@ Ext.define('PVE.rammanager.Dashboard', {
             if (me.grid.getView() && me.grid.getView().getNodes) {
                 me.grid.getView().refresh();
             }
+        }
+    },
+
+    // La griglia Container LXC deve occupare sempre l'intera larghezza della
+    // card, indipendentemente da quante colonne il layout a colonne ha
+    // calcolato per Stato e Risorse.
+    //
+    // Proxmox.Utils.updateColumnWidth imposta 1/factor su OGNI figlio
+    // diretto: con la card larga >= 1400px factor vale 2, quindi anche la
+    // griglia riceveva columnWidth 0.5 e la tabella si fermava a meta'
+    // pagina (difetto misurato: card 1534px, griglia 762px).
+    //
+    // columnCount = factor fa comunque andare a capo la griglia: tenendola
+    // a columnWidth 1 essa inizia una nuova riga e la occupa tutta, mentre
+    // Stato e Risorse restano affiancati fra loro.
+    fixGridColumnWidth: function() {
+        var me = this;
+        if (!me.grid || me.grid.destroyed) { return; }
+        me.grid.columnWidth = 1;
+        // Per il layout a colonne la griglia occupa "una colonna": con il
+        // columnCount impostato al numero di pannelli in alto, la griglia
+        // cade nella riga successiva e la riempie per intero.
+        var lay = me.getLayout && me.getLayout();
+        if (lay) {
+            // Deve essere contata come una colonna piena.
+            me.grid.flex = undefined;
+        }
+        if (me.rendered) {
+            me.updateLayout();
         }
     },
 
